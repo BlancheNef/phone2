@@ -11,6 +11,21 @@ import (
 	"time"
 )
 
+func TestSwitchCanPrecedePageByOneSample(t *testing.T) {
+	e := switchEvidence{lastFocus: "demo.calendar"}
+	e.see(observationEvent{kind: "app_changed"}, "demo.calendar")
+	e.lastFocus = "demo.calc"
+	e.see(observationEvent{kind: "baseline"}, "demo.calc")
+	if !e.confirmed {
+		t.Fatal("later baseline lost a confirmed boundary")
+	}
+	e = switchEvidence{} // gap before the next page
+	e.see(observationEvent{kind: "baseline"}, "demo.calc")
+	if e.confirmed {
+		t.Fatal("gap manufactured a departure")
+	}
+}
+
 func TestLocalBehaviorLifecycle(t *testing.T) {
 	dir := t.TempDir()
 	p := replayReadingVisits()

@@ -153,6 +153,18 @@ func (o *liveObserver) sample(ctx context.Context) error {
 	return nil
 }
 
+// Focus can change during dumpLayout. Its new tree may arrive one sample later.
+type switchEvidence struct {
+	lastFocus string
+	confirmed bool
+}
+
+func (e *switchEvidence) see(event observationEvent, priorBundle string) {
+	if event.kind == "app_changed" {
+		e.confirmed = priorBundle != "" && e.lastFocus == priorBundle
+	}
+}
+
 func watch(ctx context.Context) {
 	var observer liveObserver
 	var summary contextSummary
@@ -191,27 +203,27 @@ func watch(ctx context.Context) {
 	const sampleInterval = time.Second
 	const sampleTimeout = 5 * time.Second
 	var previousEnd int64
-	var lastObservedBundle string
+	var evidence switchEvidence
 	tick := time.NewTicker(sampleInterval)
 	defer tick.Stop()
 	for ctx.Err() == nil {
 		// Wall time includes device suspend. A long gap can hide app returns.
 		if previousEnd != 0 && time.Now().UnixMilli()-previousEnd > (sampleTimeout+sampleInterval).Milliseconds() {
 			split = true
-			lastObservedBundle = ""
+			evidence = switchEvidence{}
 		}
 		sampleCtx, cancel := context.WithTimeout(ctx, sampleTimeout)
 		err := observer.sample(sampleCtx)
 		cancel()
 		if err != nil {
 			split = true
-			lastObservedBundle = ""
+			evidence = switchEvidence{}
 		}
 		for _, event := range observer.events {
+			evidence.see(event, summary.visit.Bundle)
 			if request := summary.accept(event); request != nil && ctx.Err() == nil {
 				sender.submit(ctx, *request)
-				if updates != nil && err == nil && request.Event.Type == "app_changed" &&
-					request.Trajectory[len(request.Trajectory)-1].Bundle == lastObservedBundle {
+				if updates != nil && err == nil && request.Event.Type == "app_changed" && evidence.confirmed {
 					select {
 					case updates <- journalEntry{*request, summary.started, split}:
 						split = false
@@ -225,7 +237,7 @@ func watch(ctx context.Context) {
 		observer.events = nil
 		previousEnd = time.Now().UnixMilli()
 		if err == nil {
-			lastObservedBundle = observer.focus.Bundle
+			evidence.lastFocus = observer.focus.Bundle
 		}
 		if err != nil && ctx.Err() == nil {
 			report("sample_error", "%v", err)
