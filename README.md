@@ -61,10 +61,10 @@ hdc shell 'PHONE2_PREDICT_URL=http://server.example.com:4056/predict /data/local
 ```powershell
 hdc shell 'grep " predict_result " /data/local/tmp/phone2/watch.log | tail -3'
 $last = hdc shell 'grep "^{" /data/local/tmp/phone2/watch.log | tail -1'
-if ($last) { ($last | ConvertFrom-Json).page | ConvertTo-Json -Depth 6 }
+if ($last) { ($last | ConvertFrom-Json) | Select-Object event, trajectory, current, memory, last_decision | ConvertTo-Json -Depth 8 }
 ```
 
-读这份输出时，先看 `page.previous` 中累计的列表变化，再看 `page.current` 中的导航容器和控件 ID。页面摘要会过滤 URL 形式的控件 ID。可以对照[知乎首页进入正文的真机示例](docs.md#知乎首页进入正文)阅读。
+每次请求以 `schema_version: 2` 标记。`event` 指明本次切换，`trajectory` 保存最近已结束的停留，`current` 描述新页。资源 Agent 还会收到整机内存快照和可选的上次建议。更新时先部署支持 v2 的 cloud2，再启动新版手机端。[v2 请求示例](docs.md#v2-请求设计)
 
 ## 观测与上下文汇总的分工
 

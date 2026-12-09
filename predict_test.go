@@ -33,16 +33,16 @@ func TestSlowPredictionAllowsNextTransition(t *testing.T) {
 	defer s.pending.Wait()
 	defer close(release)
 	startBuild := make(chan struct{})
-	s.build = func(ctx context.Context, app string, recent []string, p *pageTransition) ([]byte, error) {
+	s.build = func(ctx context.Context, p predictionRequest) ([]byte, error) {
 		select {
 		case <-startBuild:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		return fmt.Appendf(nil, `{"foreground":%q,"trigger":%q,"recently_visible":[%q]}`, app, p.Trigger, recent[0]), nil
+		return fmt.Appendf(nil, `{"foreground":%q,"trigger":%q,"recently_visible":[%q]}`, p.Current.Bundle, p.Event.Type, p.Recent[0]), nil
 	}
 	recent := []string{"app.one"}
-	s.submit(ctx, "app.one", recent, &pageTransition{Trigger: "app_changed"})
+	s.submit(ctx, predictionRequest{Event: transitionEvent{Type: "app_changed"}, Current: visitLocation{ID: 2, Bundle: "app.one"}, Recent: []string{recent[0]}})
 	recent[0] = "app.two"
 	close(startBuild)
 	for _, want := range []string{
@@ -58,7 +58,7 @@ func TestSlowPredictionAllowsNextTransition(t *testing.T) {
 			t.Fatal("slow prediction blocked subsequent work")
 		}
 		if strings.Contains(want, "app.one") {
-			s.submit(ctx, "app.two", recent, &pageTransition{Trigger: "page_changed"})
+			s.submit(ctx, predictionRequest{Event: transitionEvent{Type: "page_changed"}, Current: visitLocation{ID: 3, Bundle: "app.two"}, Recent: recent})
 		}
 	}
 }
@@ -82,5 +82,18 @@ func TestCloudReply(t *testing.T) {
 		if (err == nil) != tc.success || (tc.success && string(got) != `{"action":"retain","target":"demo.app"}`) {
 			t.Fatalf("HTTP %d: %s, %v", tc.status, got, err)
 		}
+	}
+}
+
+func TestLateDecisionKeepsNewerVisit(t *testing.T) {
+	s := newPredictionSender("")
+	if err := s.remember(3, []byte(`{"action":"retain","target":"demo.calc"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.remember(2, []byte(`{"action":"none","target":""}`)); err != nil {
+		t.Fatal(err)
+	}
+	if s.last.ForVisit != 3 || s.last.Target != "demo.calc" || s.last.Status != "not_executed" {
+		t.Fatalf("unexpected last decision %+v", s.last)
 	}
 }

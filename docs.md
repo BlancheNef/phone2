@@ -59,7 +59,7 @@ func currentForeground(ctx context.Context) (Foreground, error)
 
 循环使用 1 秒 ticker，串行采样。单帧处理超过 1 秒时，后续帧要等本帧结束。每轮只创建一个 **5 秒** 的 context，前后两次 `hidumper` 和中间的 `dumpLayout` 共用它。本地文件读取、JSON 解析和比较是同步操作，因此实际整轮耗时可能略超过 5 秒。单次失败输出 `sample_error`，循环继续。
 
-## 怎样读一行预测 JSON
+## 旧版预测 JSON 与真机记录
 
 首次识别前台并建立基准后，只记录当前停留。同一页内每次 `same_page_list_moved` 给 `list_moved_frames` 加一，每次 `same_page_items_changed` 给 `items_changed_frames` 加一。计数单位是观察到变化的帧，不能直接换算成手势次数。
 
@@ -103,6 +103,71 @@ func currentForeground(ctx context.Context) (Foreground, error)
 首页停留的 9.817 秒里，3 帧看到已有列表项移动，另有 2 帧只看到条目增减。这些帧共同计入 `previous`，在确认进入正文时随同一份 JSON 输出。两页的路径都是 `pages/Index`。此次换页的证据来自导航容器，首页的 `/NavBar` 和嵌套标签页变成了正文的 `/NavDestination`。
 
 原记录中有两个控件用图片 URL 作为 ID。读取控件树时，`readControlTree` 递归移除 `text`、`hint` 和 `originalText`。随后，`describePage` 为前后页生成 `visible_control_ids` 时，会去掉 ID 首尾空白，跳过空值以及以 `协议名://`、`//`、`data:`、`blob:`、`mailto:` 或 `tel:` 开头的值（忽略大小写），将其余可见 ID 去重并排序。因此正文摘要保留了 `toolbar` 和 `PageFrame#UntitledPage` 等 6 个控件 ID。[页面摘要实现](context.go)
+
+## v2 请求设计
+
+当前手机端使用 `schema_version: 2`。上文的旧格式用于解读历史日志。轨迹在本次观测进程内最多保留最近 12 段已结束的停留。超过 128 KiB 时请求从最早一段开始裁剪，保留触发本次切换的最后一段。若仍超限则记录错误。
+
+切 App 或确认换页时，手机结束上一段停留，把它追加到按时间排序的 `trajectory`，为刚进入的页面分配新的 `visit_id`。同一页的列表变化累计在该段的 `activity` 里。返回相同页面也开启新的一段，因此可以从轨迹还原一次应用往返。`event` 通过编号指出本次预测对应的那一步，`current` 只描述当下已经看到的页面。
+
+下面用一次真机操作说明请求格式。手机先看到知乎正文，再切到计算器，随后回到知乎正文并返回首页。本次触发点是最后一次换页。停留时长和列表计数取自这段轨迹，控件 ID 仅列代表值。顶层 `installed` 在实际请求中携带，此处省略。示例的 `memory` 来自后来单独读取的一份真机快照。原换页请求仅记录了当时的可用内存 2531 MiB。
+
+```json
+{
+  "schema_version": 2,
+  "event": {"type": "page_changed", "from_visit_id": 3, "to_visit_id": 4},
+  "trajectory": [
+    {
+      "visit_id": 1,
+      "bundle": "com.zhihu.hmos",
+      "page": {"path": "pages/Index", "containers": ["/NavDestination"], "visible_control_ids": ["PageFrame", "listContainer", "toolbar"]},
+      "entered_by": "observation_started",
+      "observed_duration_ms": 3948,
+      "activity": {"list_moved_frames": 0, "items_changed_frames": 0},
+      "left_by": "app_changed"
+    },
+    {
+      "visit_id": 2,
+      "bundle": "com.huawei.hmos.calculator",
+      "page": {"path": "pages/main", "containers": ["/NavBar"], "visible_control_ids": ["id_digit_panel", "id_global_exp", "id_operation_view"]},
+      "entered_by": "app_changed",
+      "observed_duration_ms": 12654,
+      "activity": {"list_moved_frames": 0, "items_changed_frames": 0},
+      "left_by": "app_changed"
+    },
+    {
+      "visit_id": 3,
+      "bundle": "com.zhihu.hmos",
+      "page": {"path": "pages/Index", "containers": ["/NavDestination"], "visible_control_ids": ["PageFrame", "listContainer", "toolbar"]},
+      "entered_by": "app_changed",
+      "observed_duration_ms": 15621,
+      "activity": {"list_moved_frames": 0, "items_changed_frames": 0},
+      "left_by": "page_changed"
+    }
+  ],
+  "current": {
+    "visit_id": 4,
+    "bundle": "com.zhihu.hmos",
+    "page": {
+      "path": "pages/Index",
+      "containers": ["/NavBar", "/NavBar/Tabs", "/NavBar/Tabs/Tabs", "/NavBar/Tabs/Tabs/Tabs"],
+      "visible_control_ids": ["mask", "navigation_main", "tab_bar"]
+    }
+  },
+  "recently_visible": ["com.huawei.hmos.calculator", "com.zhihu.hmos"],
+  "memory": {"total_mib": 11438, "available_mib": 1763, "available_pct": 15.4},
+  "last_decision": {
+    "for_visit_id": 3, "action": "retain", "target": "com.huawei.hmos.calculator",
+    "execution_status": "not_executed"
+  }
+}
+```
+
+第 1 段的 `observation_started` 表示观测启动时页面已在前台，3948 毫秒只覆盖手机观察到的时间。第 2 段列表计数为零，只能说明没有观测到列表变化，计算器按键的使用情况仍然未知。第 4 段刚开始，最终停留时长要到下次切换时才知道。
+
+`last_decision` 可选。手机将已收到的建议关联到发起请求时的停留编号，较早停留的迟到回复仍会打印，后续请求使用已收到有效建议中停留编号最大的一条。这里的 `not_executed` 表示手机只记录了建议。尚无上一条建议时省略整个字段。
+
+`memory` 的三个值取自同一次读取的 `/proc/meminfo`。`MemTotal` 和 `MemAvailable` 的原值分别除以 1024 得到 MiB，示例按整数展示。`available_pct` 用两个原值计算 `100 × MemAvailable / MemTotal`，保留一位小数。三个字段共同描述整机余量。判断保留计算器的具体代价，还需要它的驻留状态和进程内存数据。
 
 ## 真机验证与当前范围
 

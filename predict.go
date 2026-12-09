@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"sync"
 	"time"
 )
@@ -15,9 +14,11 @@ import (
 type predictionSender struct {
 	url     string
 	client  *http.Client
-	build   func(context.Context, string, []string, *pageTransition) ([]byte, error)
+	build   func(context.Context, predictionRequest) ([]byte, error)
 	nextID  uint64 // 只由 watch 的采样协程递增。
 	pending sync.WaitGroup
+	mu      sync.Mutex
+	last    *resourceDecision
 }
 
 func newPredictionSender(url string) *predictionSender {
@@ -31,13 +32,14 @@ func newPredictionSender(url string) *predictionSender {
 	}
 }
 
-func (s *predictionSender) submit(ctx context.Context, foreground string, recent []string, page *pageTransition) {
+func (s *predictionSender) submit(ctx context.Context, request predictionRequest) {
 	s.nextID++
 	id := s.nextID
-	// 页面摘要已按本次停留生成，近期应用切片则会在下一次切换时原地更新。
-	apps := slices.Clone(recent)
+	s.mu.Lock()
+	request.LastDecision = s.last
+	s.mu.Unlock()
 	s.pending.Go(func() {
-		body, err := s.build(ctx, foreground, apps, page)
+		body, err := s.build(ctx, request)
 		if err != nil {
 			report("predict_preview_error", "id=%d %v", id, err)
 			return
@@ -47,15 +49,45 @@ func (s *predictionSender) submit(ctx context.Context, foreground string, recent
 			return
 		}
 		// 一次写出编号和原始请求，方便与可能乱序的云端回复配对。
-		report("predict_request", "id=%d trigger=%s bundle=%s\n%s", id, page.Trigger, foreground, body)
+		report("predict_request", "id=%d visit=%d trigger=%s bundle=%s\n%s", id, request.Current.ID, request.Event.Type, request.Current.Bundle, body)
 		start := time.Now()
 		result, err := s.post(ctx, body)
 		if err != nil {
 			report("predict_error", "id=%d elapsed_ms=%d %v", id, time.Since(start).Milliseconds(), err)
 			return
 		}
+		if err := s.remember(request.Current.ID, result); err != nil {
+			report("predict_error", "id=%d %v", id, err)
+			return
+		}
 		report("predict_result", "id=%d elapsed_ms=%d %s", id, time.Since(start).Milliseconds(), result)
 	})
+}
+
+func (s *predictionSender) remember(visitID uint64, result []byte) error {
+	var decision resourceDecision
+	if err := json.Unmarshal(result, &decision); err != nil {
+		return err
+	}
+	switch decision.Action {
+	case "retain", "prewarm":
+		if decision.Target == "" {
+			return fmt.Errorf("云端候选动作缺少目标")
+		}
+	case "none":
+		if decision.Target != "" {
+			return fmt.Errorf("none 动作带有目标")
+		}
+	default:
+		return fmt.Errorf("未知云端动作 %q", decision.Action)
+	}
+	decision.ForVisit, decision.Status = visitID, "not_executed"
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.last == nil || visitID > s.last.ForVisit {
+		s.last = &decision
+	}
+	return nil
 }
 
 func (s *predictionSender) post(ctx context.Context, body []byte) ([]byte, error) {

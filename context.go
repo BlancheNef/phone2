@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -41,42 +43,87 @@ func describePage(tree *ControlNode) pageClues {
 	return pageClues{Path: summary.path, Containers: slices.Sorted(maps.Keys(summary.containers)), VisibleControlIDs: slices.Sorted(maps.Keys(ids))}
 }
 
-type pageVisit struct {
-	pageClues
-	Bundle        string `json:"bundle"`
-	DurationMS    int64  `json:"observed_duration_ms"`
-	MovedFrames   int    `json:"list_moved_frames"`
-	ChangedFrames int    `json:"items_changed_frames"`
+type visitLocation struct {
+	ID     uint64     `json:"visit_id"`
+	Bundle string     `json:"bundle"`
+	Page   *pageClues `json:"page,omitempty"`
 }
 
-type pageTransition struct {
-	Trigger  string     `json:"trigger"`
-	Previous pageVisit  `json:"previous"`
-	Current  *pageClues `json:"current,omitempty"`
+type visitActivity struct {
+	MovedFrames   int `json:"list_moved_frames"`
+	ChangedFrames int `json:"items_changed_frames"`
 }
+
+type pageVisit struct {
+	visitLocation
+	EnteredBy  string        `json:"entered_by"`
+	DurationMS int64         `json:"observed_duration_ms"`
+	Activity   visitActivity `json:"activity"`
+	LeftBy     string        `json:"left_by"`
+}
+
+type transitionEvent struct {
+	Type string `json:"type"`
+	From uint64 `json:"from_visit_id"`
+	To   uint64 `json:"to_visit_id"`
+}
+
+type memorySnapshot struct {
+	TotalMiB     int64   `json:"total_mib"`
+	AvailableMiB int64   `json:"available_mib"`
+	AvailablePct float64 `json:"available_pct"`
+}
+
+type resourceDecision struct {
+	ForVisit uint64 `json:"for_visit_id"`
+	Action   string `json:"action"`
+	Target   string `json:"target"`
+	Status   string `json:"execution_status"`
+}
+
+type predictionRequest struct {
+	Version      int               `json:"schema_version"`
+	Event        transitionEvent   `json:"event"`
+	Trajectory   []pageVisit       `json:"trajectory"`
+	Current      visitLocation     `json:"current"`
+	Recent       []string          `json:"recently_visible"`
+	Installed    []string          `json:"installed"`
+	Memory       memorySnapshot    `json:"memory"`
+	LastDecision *resourceDecision `json:"last_decision,omitempty"`
+}
+
+const recentVisitLimit = 12
 
 type contextSummary struct {
 	started time.Time
 	visit   pageVisit
 	recent  []string
-	pending *pageTransition // 已观测到切 App，等待新焦点的页面信息。
+	history []pageVisit
+	pending bool
 }
 
-func (s *contextSummary) accept(e observationEvent) *pageTransition {
+func (s *contextSummary) accept(e observationEvent) *predictionRequest {
 	switch e.kind {
 	case "same_page_list_moved":
-		s.visit.MovedFrames++
+		s.visit.Activity.MovedFrames++
 	case "same_page_items_changed":
-		s.visit.ChangedFrames++
+		s.visit.Activity.ChangedFrames++
 	case "foreground", "app_changed", "page_changed":
-		if e.kind != "foreground" {
+		entry := e.kind
+		if e.kind == "foreground" {
+			entry = "observation_started"
+		} else {
 			s.visit.DurationMS = e.at.Sub(s.started).Milliseconds()
-			s.pending = &pageTransition{Trigger: e.kind, Previous: s.visit}
+			s.visit.LeftBy = e.kind
+			s.history = append(s.history, s.visit)
+			if len(s.history) > recentVisitLimit {
+				s.history = s.history[1:]
+			}
+			s.pending = true
 		}
-		s.visit = pageVisit{Bundle: e.focus.Bundle}
+		s.visit = pageVisit{visitLocation: visitLocation{ID: s.visit.ID + 1, Bundle: e.focus.Bundle}, EnteredBy: entry}
 		s.started = e.at
 		if e.kind != "page_changed" {
-			// 沿用手机端已有的 12 个近期应用窗口，最近出现的包排在末尾。
 			const recentAppLimit = 12
 			s.recent = slices.DeleteFunc(s.recent, func(app string) bool { return app == e.focus.Bundle })
 			s.recent = append(s.recent, e.focus.Bundle)
@@ -87,38 +134,50 @@ func (s *contextSummary) accept(e observationEvent) *pageTransition {
 		}
 		fallthrough
 	case "baseline", "page_unavailable":
-		transition := s.pending
-		s.pending = nil
 		if e.tree != nil {
 			clues := describePage(e.tree)
-			s.visit.pageClues = clues
-			if transition != nil {
-				transition.Current = &clues
+			s.visit.Page = &clues
+		}
+		if s.pending {
+			s.pending = false
+			last := s.history[len(s.history)-1]
+			return &predictionRequest{
+				Version: 2, Event: transitionEvent{Type: last.LeftBy, From: last.ID, To: s.visit.ID},
+				Current: s.visit.visitLocation, Trajectory: slices.Clone(s.history), Recent: slices.Clone(s.recent),
 			}
 		}
-		return transition
 	}
 	return nil
 }
 
-func availableMemoryMiB() (int, error) {
-	data, err := os.ReadFile("/proc/meminfo")
-	if err != nil {
-		return 0, err
-	}
-	for line := range strings.Lines(string(data)) {
-		if value, ok := strings.CutPrefix(line, "MemAvailable:"); ok {
-			var kib int
-			if _, err := fmt.Sscanf(value, "%d kB", &kib); err != nil {
-				return 0, err
-			}
-			return kib / 1024, nil
+func parseMemory(data string) (memorySnapshot, error) {
+	var total, available int64 = -1, -1
+	for line := range strings.Lines(data) {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || (fields[0] != "MemTotal:" && fields[0] != "MemAvailable:") {
+			continue
+		}
+		if len(fields) != 3 || fields[2] != "kB" {
+			return memorySnapshot{}, fmt.Errorf("无效的内存字段 %q", line)
+		}
+		value, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil {
+			return memorySnapshot{}, err
+		}
+		if fields[0] == "MemTotal:" {
+			total = value
+		} else {
+			available = value
 		}
 	}
-	return 0, fmt.Errorf("未读到 MemAvailable")
+	if total <= 0 || available < 0 || available > total {
+		return memorySnapshot{}, fmt.Errorf("无效的内存快照: MemTotal=%d MemAvailable=%d", total, available)
+	}
+	return memorySnapshot{TotalMiB: total / 1024, AvailableMiB: available / 1024,
+		AvailablePct: math.Round(1000*float64(available)/float64(total)) / 10}, nil
 }
 
-func buildPrediction(ctx context.Context, foreground string, recent []string, page *pageTransition) ([]byte, error) {
+func buildPrediction(ctx context.Context, request predictionRequest) ([]byte, error) {
 	// 只在实际要打印请求时读取资源状态，使用独立于控件树采样的期限。
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -136,21 +195,31 @@ func buildPrediction(ctx context.Context, foreground string, recent []string, pa
 		return nil, fmt.Errorf("未读到已安装应用")
 	}
 	slices.Sort(installed)
-	memory, err := availableMemoryMiB()
+	meminfo, err := os.ReadFile("/proc/meminfo")
 	if err != nil {
 		return nil, err
 	}
-	body := map[string]any{
-		"foreground": foreground, "recently_visible": recent, "page": page,
-		"available_memory_mib": memory, "installed": slices.Compact(installed),
-	}
-	data, err := json.Marshal(body)
+	request.Memory, err = parseMemory(string(meminfo))
 	if err != nil {
 		return nil, err
 	}
-	// 与 cloud2 的 MAX_BODY_BYTES 对齐，避免把超出服务端上限的数据标成可发送。
-	if len(data) > 128*1024 {
-		return nil, fmt.Errorf("预测 JSON 超过 128 KiB (%d bytes)", len(data))
+	request.Installed = slices.Compact(installed)
+	return request.encode()
+}
+
+func (r predictionRequest) encode() ([]byte, error) {
+	// 达到 cloud2 的请求上限时，从最早的已结束停留开始裁剪。
+	for {
+		data, err := json.Marshal(r)
+		if err != nil {
+			return nil, err
+		}
+		if len(data) <= 128*1024 {
+			return data, nil
+		}
+		if len(r.Trajectory) <= 1 {
+			return nil, fmt.Errorf("预测 JSON 超过 128 KiB (%d bytes)", len(data))
+		}
+		r.Trajectory = r.Trajectory[1:]
 	}
-	return data, nil
 }

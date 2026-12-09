@@ -165,8 +165,8 @@ func watch(ctx context.Context) {
 		err := observer.sample(sampleCtx)
 		cancel()
 		for _, event := range observer.events {
-			if page := summary.accept(event); page != nil && ctx.Err() == nil {
-				sender.submit(ctx, event.focus.Bundle, summary.recent, page)
+			if request := summary.accept(event); request != nil && ctx.Err() == nil {
+				sender.submit(ctx, *request)
 			}
 		}
 		observer.events = nil
