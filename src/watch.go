@@ -157,6 +157,36 @@ func watch(ctx context.Context) {
 	var observer liveObserver
 	var summary contextSummary
 	sender := newPredictionSender(os.Getenv("PHONE2_PREDICT_URL"))
+	type journalEntry struct {
+		p     predictionRequest
+		at    time.Time
+		split bool
+	}
+	var updates chan journalEntry
+	split := true
+	if dir := os.Getenv("PHONE2_BEHAVIOR_DIR"); dir != "" {
+		journal, err := openJournal(dir)
+		if err != nil {
+			report("behavior_error", "%v", err)
+		} else {
+			updates = make(chan journalEntry, 16)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for entry := range updates {
+					if entry.split {
+						journal.newSession = true
+					}
+					if err := journal.record(entry.p, entry.at); err != nil {
+						report("behavior_error", "%v", err)
+						continue
+					}
+					journal.maybeRefresh(ctx, sender.url)
+				}
+			}()
+			defer func() { close(updates); <-done }()
+		}
+	}
 	defer sender.pending.Wait()
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -164,9 +194,21 @@ func watch(ctx context.Context) {
 		sampleCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		err := observer.sample(sampleCtx)
 		cancel()
+		if err != nil {
+			split = true
+		}
 		for _, event := range observer.events {
 			if request := summary.accept(event); request != nil && ctx.Err() == nil {
 				sender.submit(ctx, *request)
+				if updates != nil && err == nil && request.Event.Type == "app_changed" {
+					select {
+					case updates <- journalEntry{*request, summary.started, split}:
+						split = false
+					default:
+						split = true
+						report("behavior_gap", "离线记录队列已满")
+					}
+				}
 			}
 		}
 		observer.events = nil

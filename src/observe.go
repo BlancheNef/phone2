@@ -165,6 +165,25 @@ func pageChanged(previous, current *ControlNode) bool {
 }
 
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "predict" && os.Args[2] == "replay" {
+		if err := replayPrediction(context.Background(), os.Args[3], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 3 && os.Args[1] == "behavior" && os.Args[2] == "refresh" {
+		dir := os.Getenv("PHONE2_BEHAVIOR_DIR")
+		if dir == "" {
+			fmt.Fprintln(os.Stderr, "需要配置 PHONE2_BEHAVIOR_DIR")
+			os.Exit(2)
+		}
+		if err := refreshRules(context.Background(), dir, os.Getenv("PHONE2_PREDICT_URL")); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && (os.Args[1] == "action" || os.Args[1] == "trace") {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		err := experiment(ctx, os.Args[1:], os.Stdout)

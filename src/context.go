@@ -82,14 +82,15 @@ type resourceDecision struct {
 }
 
 type predictionRequest struct {
-	Version      int               `json:"schema_version"`
-	Event        transitionEvent   `json:"event"`
-	Trajectory   []pageVisit       `json:"trajectory"`
-	Current      visitLocation     `json:"current"`
-	Recent       []string          `json:"recently_visible"`
-	Installed    []string          `json:"installed"`
-	Memory       memorySnapshot    `json:"memory"`
-	LastDecision *resourceDecision `json:"last_decision,omitempty"`
+	BehaviorRules []json.RawMessage `json:"behavior_rules,omitempty"`
+	Version       int               `json:"schema_version"`
+	Event         transitionEvent   `json:"event"`
+	Trajectory    []pageVisit       `json:"trajectory"`
+	Current       visitLocation     `json:"current"`
+	Recent        []string          `json:"recently_visible"`
+	Installed     []string          `json:"installed"`
+	Memory        memorySnapshot    `json:"memory"`
+	LastDecision  *resourceDecision `json:"last_decision,omitempty"`
 }
 
 const recentVisitLimit = 12
@@ -204,6 +205,11 @@ func buildPrediction(ctx context.Context, request predictionRequest) ([]byte, er
 		return nil, err
 	}
 	request.Installed = slices.Compact(installed)
+	if rules, err := loadMatchingRules(os.Getenv("PHONE2_BEHAVIOR_DIR"), request); err == nil {
+		request.BehaviorRules = rules
+	} else {
+		report("behavior_error", "%v", err)
+	}
 	return request.encode()
 }
 
