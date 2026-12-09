@@ -188,19 +188,30 @@ func watch(ctx context.Context) {
 		}
 	}
 	defer sender.pending.Wait()
-	tick := time.NewTicker(time.Second)
+	const sampleInterval = time.Second
+	const sampleTimeout = 5 * time.Second
+	var previousEnd int64
+	var lastObservedBundle string
+	tick := time.NewTicker(sampleInterval)
 	defer tick.Stop()
 	for ctx.Err() == nil {
-		sampleCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		// Wall time includes device suspend. A long gap can hide app returns.
+		if previousEnd != 0 && time.Now().UnixMilli()-previousEnd > (sampleTimeout+sampleInterval).Milliseconds() {
+			split = true
+			lastObservedBundle = ""
+		}
+		sampleCtx, cancel := context.WithTimeout(ctx, sampleTimeout)
 		err := observer.sample(sampleCtx)
 		cancel()
 		if err != nil {
 			split = true
+			lastObservedBundle = ""
 		}
 		for _, event := range observer.events {
 			if request := summary.accept(event); request != nil && ctx.Err() == nil {
 				sender.submit(ctx, *request)
-				if updates != nil && err == nil && request.Event.Type == "app_changed" {
+				if updates != nil && err == nil && request.Event.Type == "app_changed" &&
+					request.Trajectory[len(request.Trajectory)-1].Bundle == lastObservedBundle {
 					select {
 					case updates <- journalEntry{*request, summary.started, split}:
 						split = false
@@ -212,6 +223,10 @@ func watch(ctx context.Context) {
 			}
 		}
 		observer.events = nil
+		previousEnd = time.Now().UnixMilli()
+		if err == nil {
+			lastObservedBundle = observer.focus.Bundle
+		}
 		if err != nil && ctx.Err() == nil {
 			report("sample_error", "%v", err)
 		}

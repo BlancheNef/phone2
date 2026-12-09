@@ -100,6 +100,22 @@ if ($last) { ($last | ConvertFrom-Json) | Select-Object event, trajectory, curre
 
 ## 手动实验命令
 
+### 在手机上积累重访经历
+
+在手机 shell 中为 `watch` 配置一个私有目录即可启用离线归纳。已有的采集器先正常退出，保持一台手机只有一个 `watch` 进程。
+
+```sh
+export PHONE2_PREDICT_URL=http://server.example.com:4056/predict
+export PHONE2_BEHAVIOR_DIR=/data/local/tmp/phone2/behavior
+./observe watch
+```
+
+每次应用切换只记录源和目标包名、两端的结构页面路径、发生时间。手机保存有大小上限的 `sessions.json`，重启和采样缺口会断开会话。每累计 24 次新切换，后台请求同一服务的 `POST /behavior`，按保留动作的 45 秒期限归纳重访规律，并将结果替换到本机 `rules.json`。归纳失败保留旧规则，下一批切换再试。在线请求只携带匹配这次切换的规则，同应用换页不会带上跨应用规则。未设置目录时保持原有行为。应在自己的云端部署支持此接口的版本。
+
+已配置上述环境变量时也可以手动执行 `./observe behavior refresh`。用 `./observe predict replay request.json` 可将已过滤的 v2 请求和本机命中的规则一起发往服务，打印回包。省略 `PHONE2_PREDICT_URL` 时只打印组装好的请求。回放和归纳都不会执行保留或预热。
+
+### 手动资源动作与首帧计时
+
 `watch` 继续记录云端建议。手动动作与启动计时使用同一份 ARM64 可执行文件的独立子命令。以下示例在手机 shell 中运行，目标包应按实际实验选择。
 
 ```sh

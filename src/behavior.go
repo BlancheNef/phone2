@@ -12,6 +12,8 @@ import (
 	"path"
 	"path/filepath"
 	"time"
+
+	"github.com/BlancheNef/phone2/src/action"
 )
 
 // Only observed app boundaries and structural page paths enter the offline history.
@@ -109,7 +111,7 @@ func refreshRules(ctx context.Context, dir, endpoint string) error {
 	body, err := json.Marshal(struct {
 		Sessions json.RawMessage `json:"sessions"`
 		Window   int             `json:"revisit_window_seconds"`
-	}{data, 45}) // Current retain lease lasts 45 seconds.
+	}{data, int(action.RetainDuration / time.Second)})
 	if err != nil {
 		return err
 	}
@@ -219,7 +221,12 @@ func replayPrediction(ctx context.Context, path string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	reply, err := newPredictionSender(os.Getenv("PHONE2_PREDICT_URL")).post(ctx, body)
+	endpoint := os.Getenv("PHONE2_PREDICT_URL")
+	if endpoint == "" {
+		_, err = fmt.Fprintln(out, string(body))
+		return err
+	}
+	reply, err := newPredictionSender(endpoint).post(ctx, body)
 	if err != nil {
 		return err
 	}

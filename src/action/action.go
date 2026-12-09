@@ -17,7 +17,8 @@ import (
 )
 
 const (
-	retainDuration          = 45 * time.Second
+	// RetainDuration also defines the revisit interval used by the behavior learner.
+	RetainDuration          = 45 * time.Second
 	adjustmentStep          = 100
 	minBackgroundAdjustment = 200
 	maxPrewarmBytes         = 12 << 20
@@ -242,7 +243,7 @@ func retain(ctx context.Context, bundle, dir string, check func(context.Context)
 	}
 	select {
 	case <-ctx.Done():
-	case <-time.After(retainDuration):
+	case <-time.After(RetainDuration):
 	}
 	return fmt.Sprintf("adj_%d_to_%d", l.Before, l.Applied), nil
 }
