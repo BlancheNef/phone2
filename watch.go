@@ -1,0 +1,182 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"time"
+)
+
+// 在同一个滚动容器中，用无障碍节点 ID 对齐前后两帧里的列表项。
+// 位置仅在手机内存中比较，日志只输出移动或替换的项数。
+type itemKey struct{ container, item string }
+type itemPosition struct{ x, y int }
+
+func visibleItems(root *ControlNode) map[itemKey]itemPosition {
+	items := make(map[itemKey]itemPosition)
+	var walk func(*ControlNode, string)
+	walk = func(n *ControlNode, container string) {
+		a := n.Attributes
+		if a["visible"] == "false" {
+			return
+		}
+		if a["scrollable"] == "true" && a["accessibilityId"] != "" {
+			// 容器自身整体移位时，避免把它的子项错认成在容器内滚动。
+			container = a["accessibilityId"] + ":" + a["bounds"]
+		}
+		if (a["type"] == "ListItem" || a["type"] == "GridItem") &&
+			container != "" && a["accessibilityId"] != "" {
+			var pos itemPosition
+			if _, err := fmt.Sscanf(a["bounds"], "[%d,%d]", &pos.x, &pos.y); err == nil {
+				items[itemKey{container, a["accessibilityId"]}] = pos
+			}
+		}
+		for i := range n.Children {
+			walk(&n.Children[i], container)
+		}
+	}
+	walk(root, "")
+	return items
+}
+
+type liveObserver struct {
+	focus         Foreground
+	page          *ControlNode
+	pending       *ControlNode
+	items         map[itemKey]itemPosition
+	events        []observationEvent
+	failedTreeFor Foreground
+}
+
+// 事件在本轮采样结束后交给汇总模块，避免组装请求占用控件树的采样期限。
+type observationEvent struct {
+	kind  string
+	at    time.Time
+	focus Foreground
+	tree  *ControlNode
+}
+
+func (o *liveObserver) record(kind string, focus Foreground, tree *ControlNode) {
+	o.events = append(o.events, observationEvent{kind: kind, at: time.Now(), focus: focus, tree: tree})
+}
+
+func report(event, format string, args ...any) {
+	fmt.Printf("%s %s %s\n", time.Now().Format("15:04:05.000"), event, fmt.Sprintf(format, args...))
+}
+
+func (o *liveObserver) updateFocus(f Foreground) {
+	if f.Bundle != o.focus.Bundle {
+		if o.focus.Bundle == "" {
+			report("foreground", "bundle=%s", f.Bundle)
+			o.record("foreground", f, nil)
+		} else {
+			report("app_changed", "from=%s to=%s", o.focus.Bundle, f.Bundle)
+			o.record("app_changed", f, nil)
+		}
+		o.page, o.pending, o.items = nil, nil, nil
+	}
+	o.focus = f
+}
+
+func (o *liveObserver) updatePage(tree *ControlNode) {
+	summary := summarizePage(tree)
+	if summary.path == "" && len(summary.containers) == 0 {
+		o.record("page_unavailable", o.focus, nil)
+		return // 采样证据不足，保留上一份有效基准。
+	}
+	items := visibleItems(tree)
+	switch {
+	case o.page == nil:
+		report("baseline", "bundle=%s window=%s path=%s items=%d", o.focus.Bundle, o.focus.WindowID, summary.path, len(items))
+		o.record("baseline", o.focus, tree)
+	case pageChanged(o.page, tree):
+		// 切页动画中可能出现短暂的中间布局，再采到相同页面结构才确认。
+		if o.pending == nil || pageChanged(o.pending, tree) {
+			o.pending = tree
+			return
+		}
+		report("page_changed", "bundle=%s window=%s path=%s", o.focus.Bundle, o.focus.WindowID, summary.path)
+		o.record("page_changed", o.focus, tree)
+	default:
+		moved, added := 0, 0
+		for key, pos := range items {
+			old, ok := o.items[key]
+			if !ok {
+				added++
+			} else if old != pos {
+				moved++
+			}
+		}
+		removed := len(o.items) + added - len(items)
+		if moved > 0 {
+			report("same_page_list_moved", "bundle=%s moved=%d", o.focus.Bundle, moved)
+			o.record("same_page_list_moved", o.focus, nil)
+		} else if added+removed > 0 {
+			report("same_page_items_changed", "bundle=%s added=%d removed=%d", o.focus.Bundle, added, removed)
+			o.record("same_page_items_changed", o.focus, nil)
+		}
+	}
+	o.page, o.pending, o.items = tree, nil, items
+}
+
+func (o *liveObserver) sample(ctx context.Context) error {
+	f, err := currentForeground(ctx)
+	if err != nil {
+		return err
+	}
+	o.updateFocus(f)
+	// 上一轮没拿到可用树。再次读到同一焦点后，允许用包名完成待发的切换摘要。
+	retrying := o.failedTreeFor == f
+	tree, err := readControlTree(ctx, f.WindowID)
+	if err != nil {
+		o.failedTreeFor = f
+		if retrying {
+			o.record("page_unavailable", f, nil)
+		}
+		return err
+	}
+	// 导出控件树期间也可能切换 App。焦点变了就丢弃这份树。
+	latest, err := currentForeground(ctx)
+	if err != nil {
+		o.failedTreeFor = f
+		if retrying {
+			o.record("page_unavailable", f, nil)
+		}
+		return err
+	}
+	o.failedTreeFor = Foreground{}
+	if latest != f {
+		o.updateFocus(latest)
+		return nil
+	}
+	o.updatePage(tree)
+	return nil
+}
+
+func watch(ctx context.Context) {
+	var observer liveObserver
+	var summary contextSummary
+	sender := newPredictionSender(os.Getenv("PHONE2_PREDICT_URL"))
+	defer sender.pending.Wait()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		sampleCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := observer.sample(sampleCtx)
+		cancel()
+		for _, event := range observer.events {
+			if page := summary.accept(event); page != nil && ctx.Err() == nil {
+				sender.submit(ctx, event.focus.Bundle, summary.recent, page)
+			}
+		}
+		observer.events = nil
+		if err != nil && ctx.Err() == nil {
+			report("sample_error", "%v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}

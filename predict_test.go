@@ -1,0 +1,86 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestSlowPredictionAllowsNextTransition(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	received := make(chan string, 2)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/predict" || r.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("unexpected request: %s %s %s", r.Method, r.URL.Path, r.Header)
+		}
+		body, _ := io.ReadAll(r.Body)
+		received <- string(body)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		fmt.Fprint(w, `{"action":"none","target":""}`)
+	}))
+	defer server.Close()
+	s := newPredictionSender(server.URL + "/predict")
+	defer s.pending.Wait()
+	defer close(release)
+	startBuild := make(chan struct{})
+	s.build = func(ctx context.Context, app string, recent []string, p *pageTransition) ([]byte, error) {
+		select {
+		case <-startBuild:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return fmt.Appendf(nil, `{"foreground":%q,"trigger":%q,"recently_visible":[%q]}`, app, p.Trigger, recent[0]), nil
+	}
+	recent := []string{"app.one"}
+	s.submit(ctx, "app.one", recent, &pageTransition{Trigger: "app_changed"})
+	recent[0] = "app.two"
+	close(startBuild)
+	for _, want := range []string{
+		`{"foreground":"app.one","trigger":"app_changed","recently_visible":["app.one"]}`,
+		`{"foreground":"app.two","trigger":"page_changed","recently_visible":["app.two"]}`,
+	} {
+		select {
+		case got := <-received:
+			if got != want {
+				t.Fatalf("got %s want %s", got, want)
+			}
+		case <-ctx.Done():
+			t.Fatal("slow prediction blocked subsequent work")
+		}
+		if strings.Contains(want, "app.one") {
+			s.submit(ctx, "app.two", recent, &pageTransition{Trigger: "page_changed"})
+		}
+	}
+}
+
+func TestCloudReply(t *testing.T) {
+	for _, tc := range []struct {
+		status  int
+		body    string
+		success bool
+	}{
+		{200, "{\n\"action\": \"retain\", \"target\": \"demo.app\"}", true},
+		{502, `{"error":"prediction_failed"}`, false}, {200, "unexpected", false},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			fmt.Fprint(w, tc.body)
+		}))
+		s := newPredictionSender(server.URL + "/predict")
+		got, err := s.post(t.Context(), []byte("{}"))
+		server.Close()
+		if (err == nil) != tc.success || (tc.success && string(got) != `{"action":"retain","target":"demo.app"}`) {
+			t.Fatalf("HTTP %d: %s, %v", tc.status, got, err)
+		}
+	}
+}
