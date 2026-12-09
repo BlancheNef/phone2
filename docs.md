@@ -1,8 +1,8 @@
 # observe · 手机上的界面观测
 
-在手机上调用一次 `currentForeground`，得到一次焦点窗口观测。比如用户刚从计算器切到设置，下一次采样就可以读到设置的包名。两次采样之间发生过哪些切换，需要调用方结合时间线判断。[实现](observe.go)
+在手机上调用一次 `currentForeground`，得到一次焦点窗口观测。比如用户刚从计算器切到设置，下一次采样就可以读到设置的包名。两次采样之间发生过哪些切换，需要调用方结合时间线判断。[实现](src/observe.go)
 
-`observe.go` 提供三个基本操作：读前台应用、读指定窗口的控件树、比较两棵树是否有换页证据。`watch.go` 把它们串成持续运行的采样循环，将结构化事件交给同一进程内的 `context.go`。[单次观测](observe.go) · [连续观测](watch.go) · [上下文汇总](context.go)
+`observe.go` 提供三个基本操作：读前台应用、读指定窗口的控件树、比较两棵树是否有换页证据。`watch.go` 把它们串成持续运行的采样循环，将结构化事件交给同一进程内的 `context.go`。[单次观测](src/observe.go) · [连续观测](src/watch.go) · [上下文汇总](src/context.go)
 
 ## 前台应用的输入和输出
 
@@ -69,7 +69,7 @@ func currentForeground(ctx context.Context) (Foreground, error)
 
 请求还包含前台包名、按最近出现顺序去重的应用列表（最新在末尾）、`bm dump -a` 得到的已安装包，以及从 `/proc/meminfo` 得到的可用内存（MiB）。确认切换后，手机保存该事件的页面摘要和近期应用快照，在独立协程中读取资源、打印 JSON 并向 `PHONE2_PREDICT_URL` 发出相同的请求体。该变量留空时只打印请求。资源读取失败或请求超过 cloud2 的 128 KiB 限制时输出 `predict_preview_error`。
 
-等待回复期间，`watch` 继续按原有的 5 秒采样期限工作。HTTP 超时单独设为 75 秒，以容纳云端串行调用两个 Agent。成功时 `predict_result` 打印请求编号、耗时和结果，网络或服务端错误记为 `predict_error`。手机仅记录候选动作。退出 `watch` 时会取消在途请求。[发送实现](predict.go)
+等待回复期间，`watch` 继续按原有的 5 秒采样期限工作。HTTP 超时单独设为 75 秒，以容纳云端串行调用两个 Agent。成功时 `predict_result` 打印请求编号、耗时和结果，网络或服务端错误记为 `predict_error`。手机仅记录候选动作。退出 `watch` 时会取消在途请求。[发送实现](src/predict.go)
 
 ### 知乎首页进入正文
 
@@ -102,7 +102,7 @@ func currentForeground(ctx context.Context) (Foreground, error)
 
 首页停留的 9.817 秒里，3 帧看到已有列表项移动，另有 2 帧只看到条目增减。这些帧共同计入 `previous`，在确认进入正文时随同一份 JSON 输出。两页的路径都是 `pages/Index`。此次换页的证据来自导航容器，首页的 `/NavBar` 和嵌套标签页变成了正文的 `/NavDestination`。
 
-原记录中有两个控件用图片 URL 作为 ID。读取控件树时，`readControlTree` 递归移除 `text`、`hint` 和 `originalText`。随后，`describePage` 为前后页生成 `visible_control_ids` 时，会去掉 ID 首尾空白，跳过空值以及以 `协议名://`、`//`、`data:`、`blob:`、`mailto:` 或 `tel:` 开头的值（忽略大小写），将其余可见 ID 去重并排序。因此正文摘要保留了 `toolbar` 和 `PageFrame#UntitledPage` 等 6 个控件 ID。[页面摘要实现](context.go)
+原记录中有两个控件用图片 URL 作为 ID。读取控件树时，`readControlTree` 递归移除 `text`、`hint` 和 `originalText`。随后，`describePage` 为前后页生成 `visible_control_ids` 时，会去掉 ID 首尾空白，跳过空值以及以 `协议名://`、`//`、`data:`、`blob:`、`mailto:` 或 `tel:` 开头的值（忽略大小写），将其余可见 ID 去重并排序。因此正文摘要保留了 `toolbar` 和 `PageFrame#UntitledPage` 等 6 个控件 ID。[页面摘要实现](src/context.go)
 
 ## v2 请求设计
 

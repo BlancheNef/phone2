@@ -1,0 +1,7 @@
+app-10 [001] ... 1.000: tracing_mark_write: B|10|H:[abc,0]#AbilityManagerService::StartAbility()
+app-10 [001] ... 1.001: tracing_mark_write: B|10|H:[abc,0]#IconStart demo.calc
+app-10 [001] ... 1.002: tracing_mark_write: B|10|H:[abc,0]#IconStart pid 88
+rs-20 [001] ... 1.020: tracing_mark_write: B|20|H:RenderFrame
+rs-20 [001] ... 1.021: tracing_mark_write: B|20|H:RSJankStats::ReportEventFirstFrame app pid 88
+rs-20 [001] ... 1.022: tracing_mark_write: E|20
+rs-20 [001] ... 1.125: tracing_mark_write: E|20

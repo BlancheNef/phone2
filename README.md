@@ -2,6 +2,23 @@
 
 `phone2` 是端云协同资源调度实验的 Go 手机端。默认命令读取一次前台应用并退出。`watch` 持续比较焦点和控件树，合并同页列表变化。配置 cloud2 地址后，切 App 或明显换页会异步调用 `POST /predict`。当前阶段将云端候选动作作为观测结果打印。
 
+## 项目结构与测试
+
+| 目录 | 内容 |
+| --- | --- |
+| [src/](src/) | `observe` 命令入口、页面观测、上下文汇总和预测请求发送。 |
+| [src/action/](src/action/) | 手动保留与预热动作。 |
+| [src/trace/](src/trace/) | HiTrace 采集与启动时延解析。 |
+| [tests/](tests/) | 跨模块测试。命令行回放测试用 [合成 trace](tests/testdata/calculator.ftrace) 验证输出的应用包名、启动时延和记录时间，无需连接手机或 ECS。 |
+
+同包单元测试以 `_test.go` 结尾，和实现放在同一目录，可以直接验证包内逻辑。在仓库根目录用电脑本机的 Go 环境运行测试，再设置下一节的手机交叉编译变量。
+
+```sh
+go test ./...        # 全部测试
+go test ./src/...    # 同包单元测试
+go test ./tests/...  # 跨模块测试
+```
+
 ## 编译并部署到手机
 
 下面的步骤已在有 root 权限的 ARM64 HarmonyOS 手机上验证。电脑需要安装 Go（版本要求见 [go.mod](go.mod)）和 HDC。手机端需要能够运行 `hidumper` 并读取焦点进程的 `/proc/<pid>/cmdline`。`watch` 还需要 `uitest dumpLayout` 能导出焦点窗口的控件树。
@@ -12,7 +29,7 @@
 $env:GOOS = 'linux'
 $env:GOARCH = 'arm64'
 $env:CGO_ENABLED = '0'
-go build -trimpath -o .\observe .
+go build -trimpath -o .\observe ./src
 
 hdc shell 'mkdir -p /data/local/tmp/phone2'
 hdc file send .\observe /data/local/tmp/phone2/observe
@@ -52,7 +69,7 @@ hdc shell 'PHONE2_PREDICT_URL=http://server.example.com:4056/predict /data/local
 
 看到 `baseline` 后，依次滚动列表、打开详情、切换应用，每一步停稳再看输出。相邻两帧有同一列表项发生位移时输出 `same_page_list_moved`；仅观测到条目增减时输出 `same_page_items_changed`。这两种事件描述界面变化，也可能由内容刷新引起。
 
-同一应用出现新的页面结构，且下一次采样仍支持这次变化时，输出 `page_changed`。前台包名改变时直接输出 `app_changed`，随后为新应用建立基准。采样之间很快发生又恢复的变化可能漏过。[实时观测实现](watch.go)
+同一应用出现新的页面结构，且下一次采样仍支持这次变化时，输出 `page_changed`。前台包名改变时直接输出 `app_changed`，随后为新应用建立基准。采样之间很快发生又恢复的变化可能漏过。[实时观测实现](src/watch.go)
 
 每次预测先打印 `predict_request` 和一行完整的请求 JSON，再以相同的 `id` 打印 `predict_result`、HTTP 往返耗时和云端返回的完整 JSON。失败时打印 `predict_error`。多次切换的回复可能乱序，按本次进程内的编号配对。省略 `PHONE2_PREDICT_URL` 可使用原有的本地预览模式。
 
@@ -70,13 +87,32 @@ if ($last) { ($last | ConvertFrom-Json) | Select-Object event, trajectory, curre
 
 | 文件 | 用途 |
 | --- | --- |
-| [observe.go](observe.go) | 实现前台窗口查询、控件树读取及字段过滤、两帧页面比较。包含命令行入口，可用 `observe compare <上一帧.json> <当前帧.json>` 单独检查换页判断。 |
-| [watch.go](watch.go) | 实现 `observe watch`。它保存当前应用、页面基准、候选新页和可见列表项，在连续采样中确认事件。每轮共用 5 秒超时，失败后继续下一轮。 |
-| [context.go](context.go) | 按一次页面停留累计列表变化，用页面摘要和设备资源状态生成请求 JSON。 |
-| [predict.go](predict.go) | 异步组装、打印和发送请求，记录云端回复或错误。 |
+| [observe.go](src/observe.go) | 实现前台窗口查询、控件树读取及字段过滤、两帧页面比较。包含命令行入口，可用 `observe compare <上一帧.json> <当前帧.json>` 单独检查换页判断。 |
+| [watch.go](src/watch.go) | 实现 `observe watch`。它保存当前应用、页面基准、候选新页和可见列表项，在连续采样中确认事件。每轮共用 5 秒超时，失败后继续下一轮。 |
+| [context.go](src/context.go) | 按一次页面停留累计列表变化，用页面摘要和设备资源状态生成请求 JSON。 |
+| [predict.go](src/predict.go) | 异步组装、打印和发送请求，记录云端回复或错误。 |
 
 这些文件一起编译为同一个 `observe` 程序。采样流程、事件含义和两轮真机超时对照见 [观测模块说明](docs.md)。
 
 ## 理解观测结果
 
-窗口管理服务给出当前焦点的 `WinId`。程序在同一份窗口表中找到对应 PID，再从进程的 `cmdline` 读取名称。因此，`bundle` 的判断依赖于焦点进程按包名命名；同一应用也可能拥有多个窗口。字段含义、读取过程和失败情况见 [observe 模块说明](docs.md)，对应代码见 [observe.go](observe.go)。
+窗口管理服务给出当前焦点的 `WinId`。程序在同一份窗口表中找到对应 PID，再从进程的 `cmdline` 读取名称。因此，`bundle` 的判断依赖于焦点进程按包名命名；同一应用也可能拥有多个窗口。字段含义、读取过程和失败情况见 [observe 模块说明](docs.md)，对应代码见 [observe.go](src/observe.go)。
+
+## 手动实验命令
+
+`watch` 继续记录云端建议。手动动作与启动计时使用同一份 ARM64 可执行文件的独立子命令。以下示例在手机 shell 中运行，目标包应按实际实验选择。
+
+```sh
+cd /data/local/tmp/phone2
+./observe action retain com.huawei.hmos.calculator >> actions.jsonl
+./observe action prewarm com.huawei.hmos.calculator >> actions.jsonl
+```
+
+执行前重新读取前台应用。若目标已在前台，结果为 `returned_too_late`。保留动作针对唯一匹配的后台进程，沿用实验参数：原 `oom_score_adj` 至少为 200 时下调 100，最多持续 45 秒。到期或收到 SIGINT、SIGTERM 时，按包名、PID、进程启动时间及当前分值核验并恢复。异常强杀后，下次 `retain` 会先处理遗留的 `lease.json`。预热从 Bundle Manager 查询已安装 HAP，在单次总计 12 MiB 的预算内读取文件尾部和头部，输出实际读取的字节数。[动作实现](src/action/action.go)
+
+```sh
+./observe trace >> timings.jsonl
+./observe trace replay saved.ftrace > replay.jsonl
+```
+
+第一条命令启动 HiTrace，实验结束时用 Ctrl+C 停止。第二条命令可以独立运行，回放已有文本 trace。计时从 `StartAbility` 或桌面路径的 `StartUIAbilityBySCB` 到目标进程首帧所在的 `RenderFrame` 结束。匹配证据不足时记录 `unmatched_first_frame`。每行是独立 JSON；`time` 是输出时间，回放原始时序看 `service_start_s` 和 `render_end_s`。[计时实现](src/trace/parse.go)
