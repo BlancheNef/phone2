@@ -16,9 +16,10 @@ import (
 )
 
 type pageClues struct {
-	Path              string   `json:"path,omitempty"`
-	Containers        []string `json:"containers,omitempty"`
-	VisibleControlIDs []string `json:"visible_control_ids,omitempty"`
+	Structure         *visibleStructure `json:"structure,omitempty"`
+	Path              string            `json:"path,omitempty"`
+	Containers        []string          `json:"containers,omitempty"`
+	VisibleControlIDs []string          `json:"visible_control_ids,omitempty"`
 }
 
 // 仅匹配 ID 开头的 URL 形式，保留 PageFrame#UntitledPage 等组件名。
@@ -27,11 +28,13 @@ var urlControlID = regexp.MustCompile(`(?i)^([a-z][a-z0-9+.-]*://|//|data:|blob:
 func describePage(tree *ControlNode) pageClues {
 	summary := summarizePage(tree)
 	ids := make(map[string]bool)
+	structure := visibleStructure{Types: map[string]int{}}
 	var walk func(*ControlNode)
 	walk = func(node *ControlNode) {
 		if node.Attributes["visible"] == "false" {
 			return
 		}
+		structure.count(node.Attributes)
 		if id := strings.TrimSpace(node.Attributes["id"]); id != "" && !urlControlID.MatchString(id) {
 			ids[id] = true
 		}
@@ -40,7 +43,7 @@ func describePage(tree *ControlNode) pageClues {
 		}
 	}
 	walk(tree)
-	return pageClues{Path: summary.path, Containers: slices.Sorted(maps.Keys(summary.containers)), VisibleControlIDs: slices.Sorted(maps.Keys(ids))}
+	return pageClues{Structure: &structure, Path: summary.path, Containers: slices.Sorted(maps.Keys(summary.containers)), VisibleControlIDs: slices.Sorted(maps.Keys(ids))}
 }
 
 type visitLocation struct {
@@ -50,8 +53,9 @@ type visitLocation struct {
 }
 
 type visitActivity struct {
-	MovedFrames   int `json:"list_moved_frames"`
-	ChangedFrames int `json:"items_changed_frames"`
+	SampleErrors  *int `json:"sample_errors,omitempty"`
+	MovedFrames   int  `json:"list_moved_frames"`
+	ChangedFrames int  `json:"items_changed_frames"`
 }
 
 type pageVisit struct {
@@ -83,6 +87,7 @@ type resourceDecision struct {
 }
 
 type predictionRequest struct {
+	Earlier       []earlierVisit    `json:"earlier_visits,omitempty"`
 	BehaviorRules []json.RawMessage `json:"behavior_rules,omitempty"`
 	Version       int               `json:"schema_version"`
 	Event         transitionEvent   `json:"event"`
@@ -97,6 +102,7 @@ type predictionRequest struct {
 const recentVisitLimit = 12
 
 type contextSummary struct {
+	past    visitIndex
 	started time.Time
 	visit   pageVisit
 	recent  []string
@@ -117,6 +123,11 @@ func (s *contextSummary) accept(e observationEvent) *predictionRequest {
 		} else {
 			s.visit.DurationMS = e.at.Sub(s.started).Milliseconds()
 			s.visit.LeftBy = e.kind
+			var preceding string
+			if n := len(s.history); n > 0 {
+				preceding = s.history[n-1].Bundle
+			}
+			s.past.add(s.visit, preceding, e.at)
 			s.history = append(s.history, s.visit)
 			if len(s.history) > recentVisitLimit {
 				s.history = s.history[1:]
@@ -124,6 +135,7 @@ func (s *contextSummary) accept(e observationEvent) *predictionRequest {
 			s.pending = true
 		}
 		s.visit = pageVisit{visitLocation: visitLocation{ID: s.visit.ID + 1, Bundle: e.focus.Bundle}, EnteredBy: entry}
+		s.visit.Activity.SampleErrors = new(int)
 		s.started = e.at
 		if e.kind != "page_changed" {
 			const recentAppLimit = 12
@@ -144,6 +156,7 @@ func (s *contextSummary) accept(e observationEvent) *predictionRequest {
 			s.pending = false
 			last := s.history[len(s.history)-1]
 			return &predictionRequest{
+				Earlier: s.past.selectFor(s.history[0].ID, s.visit.Bundle, last.Bundle, e.at),
 				Version: 2, Event: transitionEvent{Type: last.LeftBy, From: last.ID, To: s.visit.ID},
 				Current: s.visit.visitLocation, Trajectory: slices.Clone(s.history), Recent: slices.Clone(s.recent),
 			}
@@ -225,6 +238,10 @@ func (r predictionRequest) encode() ([]byte, error) {
 		}
 		if len(data) <= 128*1024 {
 			return data, nil
+		}
+		if len(r.Earlier) > 0 {
+			r.Earlier = r.Earlier[1:]
+			continue
 		}
 		if len(r.Trajectory) <= 1 {
 			return nil, fmt.Errorf("预测 JSON 超过 128 KiB (%d bytes)", len(data))

@@ -245,6 +245,11 @@ func watch(ctx context.Context) {
 			}
 		}
 		observer.events = nil
+		// Attribute a failed sample to the last observed interval. It may have
+		// contained a system overlay or a transition we could not observe.
+		if err != nil && summary.visit.Activity.SampleErrors != nil {
+			(*summary.visit.Activity.SampleErrors)++
+		}
 		previousEnd = time.Now().UnixMilli()
 		if err == nil {
 			evidence.lastFocus = observer.focus.Bundle
