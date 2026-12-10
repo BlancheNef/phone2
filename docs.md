@@ -167,7 +167,9 @@ func currentForeground(ctx context.Context) (Foreground, error)
 
 `last_decision` 可选。手机将已收到的建议关联到发起请求时的停留编号，较早停留的迟到回复仍会打印，后续请求使用已收到有效建议中停留编号最大的一条。这里的 `not_executed` 表示手机只记录了建议。尚无上一条建议时省略整个字段。
 
-`memory` 的三个值取自同一次读取的 `/proc/meminfo`。`MemTotal` 和 `MemAvailable` 的原值分别除以 1024 得到 MiB，示例按整数展示。`available_pct` 用两个原值计算 `100 × MemAvailable / MemTotal`，保留一位小数。三个字段共同描述整机余量。判断保留计算器的具体代价，还需要它的驻留状态和进程内存数据。
+为兼容旧服务，上例保留 `total_mib`、`available_mib` 和 `available_pct`。其中后两项来自同一个 MemAvailable 估计。新版 cloud2 不将这三个容量数交给模型。
+
+watch 每轮采样后读取一次 `/proc/vmstat`。当最近 10 秒内至少有两个可用样本时，在请求的 `memory` 内附加例如 `"reclaim":{"window_ms":9021,"direct_scan_pages":0,"file_refault_pages":29}`（示意）。手机取窗口两端的计数差。时间倒退、计数回退、字段缺失或读失败时不沿用旧差值。首次采样和长间隔后的首个样本省略该对象。两个零仅表示窗口内未观测到这两类事件。直接回收扫描不会告诉我们用户等待了多久，文件页重新访问也不能直接换算成 I/O 时延。
 
 ## 真机验证与当前范围
 

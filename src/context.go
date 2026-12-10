@@ -69,9 +69,10 @@ type transitionEvent struct {
 }
 
 type memorySnapshot struct {
-	TotalMiB     int64   `json:"total_mib"`
-	AvailableMiB int64   `json:"available_mib"`
-	AvailablePct float64 `json:"available_pct"`
+	TotalMiB     int64          `json:"total_mib"`
+	AvailableMiB int64          `json:"available_mib"`
+	AvailablePct float64        `json:"available_pct"`
+	Reclaim      *reclaimWindow `json:"reclaim,omitempty"`
 }
 
 type resourceDecision struct {
@@ -200,10 +201,12 @@ func buildPrediction(ctx context.Context, request predictionRequest) ([]byte, er
 	if err != nil {
 		return nil, err
 	}
-	request.Memory, err = parseMemory(string(meminfo))
+	capacity, err := parseMemory(string(meminfo))
 	if err != nil {
 		return nil, err
 	}
+	capacity.Reclaim = request.Memory.Reclaim
+	request.Memory = capacity
 	request.Installed = slices.Compact(installed)
 	if rules, err := loadMatchingRules(os.Getenv("PHONE2_BEHAVIOR_DIR"), request); err == nil {
 		request.BehaviorRules = rules

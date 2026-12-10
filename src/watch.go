@@ -175,6 +175,7 @@ func (e *switchEvidence) see(event observationEvent, priorBundle string) {
 func watch(ctx context.Context) {
 	var observer liveObserver
 	var summary contextSummary
+	var reclaim reclaimSampler
 	sender := newPredictionSender(os.Getenv("PHONE2_PREDICT_URL"))
 	type journalEntry struct {
 		p     predictionRequest
@@ -222,6 +223,7 @@ func watch(ctx context.Context) {
 		sampleCtx, cancel := context.WithTimeout(ctx, sampleTimeout)
 		err := observer.sample(sampleCtx)
 		cancel()
+		recentReclaim := reclaim.sample()
 		if err != nil {
 			split = true
 			evidence = switchEvidence{}
@@ -229,6 +231,7 @@ func watch(ctx context.Context) {
 		for _, event := range observer.events {
 			evidence.see(event, summary.visit.Bundle)
 			if request := summary.accept(event); request != nil && ctx.Err() == nil {
+				request.Memory.Reclaim = recentReclaim
 				sender.submit(ctx, *request)
 				if updates != nil && err == nil && request.Event.Type == "app_changed" && evidence.confirmed {
 					select {
