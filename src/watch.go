@@ -119,6 +119,10 @@ func (o *liveObserver) updatePage(tree *ControlNode) {
 	o.page, o.pending, o.items = tree, nil, items
 }
 
+// An instrumented build may consume the same foreground-checked sample as watch.
+// Production leaves this nil and writes no UI selector files.
+var inspectSample func(Foreground, *ControlNode)
+
 func (o *liveObserver) sample(ctx context.Context) error {
 	f, err := currentForeground(ctx)
 	if err != nil {
@@ -150,6 +154,9 @@ func (o *liveObserver) sample(ctx context.Context) error {
 		return nil
 	}
 	o.updatePage(tree)
+	if inspectSample != nil {
+		inspectSample(f, tree)
+	}
 	return nil
 }
 
