@@ -50,6 +50,7 @@ func (s *predictionSender) submit(ctx context.Context, request predictionRequest
 		// 一次写出编号和原始请求，方便与可能乱序的云端回复配对。
 		report("predict_request", "id=%d visit=%d trigger=%s bundle=%s\n%s", id, request.Current.ID, request.Event.Type, request.Current.Bundle, body)
 		start := time.Now()
+		s.captureCandidates(request.Current.ID, body)
 		result, err := s.post(ctx, body)
 		if err != nil {
 			report("predict_error", "id=%d elapsed_ms=%d %v", id, time.Since(start).Milliseconds(), err)

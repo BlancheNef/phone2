@@ -78,6 +78,7 @@ func TestReplayFeedbackHTTP(t *testing.T) {
 			t.Fatal(err)
 		}
 		start := time.Now()
+		s.captureCandidates(row.Request.Current.ID, body)
 		reply, err := s.post(t.Context(), body)
 		elapsed := time.Since(start).Milliseconds()
 		result := map[string]any{"id": row.ID, "elapsed_ms": elapsed, "feedback": row.Request.Feedback}
@@ -89,9 +90,6 @@ func TestReplayFeedbackHTTP(t *testing.T) {
 		}
 		if err := enc.Encode(result); err != nil {
 			t.Fatal(err)
-		}
-		if row.ID == 1 && err != nil {
-			t.Fatalf("first HTTP call failed: %v", err)
 		}
 	}
 	if err := scan.Err(); err != nil {

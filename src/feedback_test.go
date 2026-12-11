@@ -121,3 +121,23 @@ func TestFeedbackUsesNewestAvailableRelevantVisit(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 }
+
+func TestObservedReturnIndependentOfConsideredTarget(t *testing.T) {
+	s := newPredictionSender("")
+	p := priorRequest(60, "notes", "calc")
+	s.prepare(&p, 100)
+	s.captureCandidates(60, []byte(`{"recently_visible":["notes","calc","shop","removed"],"installed":["notes","calc","shop"]}`))
+	raw := []byte(`{"action":"none","target":"","considered_target":"shop","scene":{"task":"look up"}}`)
+	if err := s.rememberAt(60, raw, 3100); err != nil {
+		t.Fatal(err)
+	}
+	s.feedback.sample([]observationEvent{sampleEntry(3200, "removed"), sampleEntry(3500, "notes"),
+		sampleEntry(23900, "calc")}, 3100, 23900, false)
+	q := priorRequest(61, "calc", "notes")
+	s.prepare(&q, 25000)
+	f := q.Feedback.Resource
+	if f.Target != "shop" || f.Outcome != "pending" || f.ObservedReturn == nil ||
+		f.ObservedReturn.Bundle != "calc" || f.ObservedReturn.Offset != 20800 {
+		t.Fatalf("%+v", f)
+	}
+}

@@ -16,13 +16,18 @@ type sceneForecast struct {
 	Check       string `json:"check_next"`
 }
 type resourceFeedback struct {
-	Action       string `json:"action"`
-	Target       string `json:"considered_target"`
-	Reason       string `json:"reason"`
-	Window       int64  `json:"window_ms"`
-	Elapsed      int64  `json:"elapsed_since_reply_ms"`
-	Outcome      string `json:"outcome"`
-	ReturnOffset *int64 `json:"return_offset_ms,omitempty"`
+	Action         string           `json:"action"`
+	Target         string           `json:"considered_target"`
+	Reason         string           `json:"reason"`
+	Window         int64            `json:"window_ms"`
+	Elapsed        int64            `json:"elapsed_since_reply_ms"`
+	Outcome        string           `json:"outcome"`
+	ReturnOffset   *int64           `json:"return_offset_ms,omitempty"`
+	ObservedReturn *candidateReturn `json:"observed_candidate_return,omitempty"`
+}
+type candidateReturn struct {
+	Bundle string `json:"bundle"`
+	Offset int64  `json:"after_reply_ms"`
 }
 type predictionFeedback struct {
 	ForVisit uint64           `json:"for_visit_id"`
@@ -35,10 +40,42 @@ type forecastRound struct {
 	bundle                 string
 	start, ready           int64
 	firstEntry             map[string]int64 // app changes only, including while HTTP was in flight
+	afterReply             map[string]int64
+	candidates             []string // actual retain candidates of the issued request
 	gap                    bool
 	scene                  sceneForecast
 	action, target, reason string
 }
+
+// Installed apps are added by buildPrediction on the async path. Use what
+// actually went on the wire, not a guessed candidate or today's app list.
+func (s *predictionSender) captureCandidates(id uint64, body []byte) {
+	var sent struct {
+		Recent    []string `json:"recently_visible"`
+		Installed []string `json:"installed"`
+	}
+	if json.Unmarshal(body, &sent) != nil {
+		return
+	}
+	installed := make(map[string]bool, len(sent.Installed))
+	for _, b := range sent.Installed {
+		installed[b] = true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.feedback {
+		r := &s.feedback[i]
+		if r.id == id {
+			for _, b := range sent.Recent {
+				if b != r.bundle && installed[b] {
+					r.candidates = append(r.candidates, b)
+				}
+			}
+			return
+		}
+	}
+}
+
 type feedbackHistory []forecastRound
 
 func (h *feedbackHistory) start(p predictionRequest, now int64) *predictionFeedback {
@@ -77,6 +114,11 @@ func (h feedbackHistory) sample(events []observationEvent, previous, now int64, 
 		for _, e := range events {
 			t := e.at.UnixMilli()
 			if e.kind == "app_changed" && t >= r.start && t <= end {
+				if r.ready != 0 && t > r.ready {
+					if _, ok := r.afterReply[e.focus.Bundle]; !ok {
+						r.afterReply[e.focus.Bundle] = t
+					}
+				}
 				if _, ok := r.firstEntry[e.focus.Bundle]; !ok {
 					r.firstEntry[e.focus.Bundle] = t
 				}
@@ -101,6 +143,12 @@ func (h feedbackHistory) complete(id uint64, raw []byte, d resourceDecision, rea
 			continue
 		}
 		r.ready = ready
+		r.afterReply = map[string]int64{}
+		for b, t := range r.firstEntry {
+			if t > ready {
+				r.afterReply[b] = t
+			}
+		}
 		r.scene, r.action, r.target, r.reason = report.Scene, d.Action, *report.Considered, report.Reason
 		return
 	}
@@ -108,6 +156,13 @@ func (h feedbackHistory) complete(id uint64, raw []byte, d resourceDecision, rea
 
 func (r forecastRound) snapshot(now int64) *predictionFeedback {
 	f := resourceFeedback{Action: r.action, Target: r.target, Reason: r.reason, Window: feedbackWindowMS, Elapsed: now - r.ready}
+	for _, b := range r.candidates {
+		at, ok := r.afterReply[b]
+		dt := at - r.ready
+		if ok && dt > 0 && dt <= min(feedbackWindowMS, f.Elapsed) && (f.ObservedReturn == nil || dt < f.ObservedReturn.Offset) {
+			f.ObservedReturn = &candidateReturn{b, dt}
+		}
+	}
 	t, seen := r.firstEntry[r.target]
 	switch {
 	case r.target == "":
