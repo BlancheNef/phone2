@@ -12,13 +12,14 @@ import (
 )
 
 type predictionSender struct {
-	url     string
-	client  *http.Client
-	build   func(context.Context, predictionRequest) ([]byte, error)
-	nextID  uint64 // 只由 watch 的采样协程递增。
-	pending sync.WaitGroup
-	mu      sync.Mutex
-	last    *resourceDecision
+	url      string
+	client   *http.Client
+	build    func(context.Context, predictionRequest) ([]byte, error)
+	nextID   uint64 // 只由 watch 的采样协程递增。
+	pending  sync.WaitGroup
+	mu       sync.Mutex
+	last     *resourceDecision
+	feedback feedbackHistory // protected by mu, discarded on watch restart
 }
 
 func newPredictionSender(url string) *predictionSender {
@@ -35,9 +36,7 @@ func newPredictionSender(url string) *predictionSender {
 func (s *predictionSender) submit(ctx context.Context, request predictionRequest) {
 	s.nextID++
 	id := s.nextID
-	s.mu.Lock()
-	request.LastDecision = s.last
-	s.mu.Unlock()
+	s.prepare(&request, time.Now().UnixMilli())
 	s.pending.Go(func() {
 		body, err := s.build(ctx, request)
 		if err != nil {
@@ -64,7 +63,19 @@ func (s *predictionSender) submit(ctx context.Context, request predictionRequest
 	})
 }
 
+func (s *predictionSender) prepare(p *predictionRequest, now int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p.LastDecision = s.last
+	p.FeedbackWindowMS = feedbackWindowMS
+	p.Feedback = s.feedback.start(*p, now)
+}
+
 func (s *predictionSender) remember(visitID uint64, result []byte) error {
+	return s.rememberAt(visitID, result, time.Now().UnixMilli())
+}
+
+func (s *predictionSender) rememberAt(visitID uint64, result []byte, received int64) error {
 	var decision resourceDecision
 	if err := json.Unmarshal(result, &decision); err != nil {
 		return err
@@ -84,6 +95,7 @@ func (s *predictionSender) remember(visitID uint64, result []byte) error {
 	decision.ForVisit, decision.Status = visitID, "not_executed"
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.feedback.complete(visitID, result, decision, received)
 	if s.last == nil || visitID > s.last.ForVisit {
 		s.last = &decision
 	}

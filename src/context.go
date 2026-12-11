@@ -87,16 +87,18 @@ type resourceDecision struct {
 }
 
 type predictionRequest struct {
-	Earlier       []earlierVisit    `json:"earlier_visits,omitempty"`
-	BehaviorRules []json.RawMessage `json:"behavior_rules,omitempty"`
-	Version       int               `json:"schema_version"`
-	Event         transitionEvent   `json:"event"`
-	Trajectory    []pageVisit       `json:"trajectory"`
-	Current       visitLocation     `json:"current"`
-	Recent        []string          `json:"recently_visible"`
-	Installed     []string          `json:"installed"`
-	Memory        memorySnapshot    `json:"memory"`
-	LastDecision  *resourceDecision `json:"last_decision,omitempty"`
+	FeedbackWindowMS int64               `json:"feedback_window_ms,omitempty"`
+	Feedback         *predictionFeedback `json:"prediction_feedback,omitempty"`
+	Earlier          []earlierVisit      `json:"earlier_visits,omitempty"`
+	BehaviorRules    []json.RawMessage   `json:"behavior_rules,omitempty"`
+	Version          int                 `json:"schema_version"`
+	Event            transitionEvent     `json:"event"`
+	Trajectory       []pageVisit         `json:"trajectory"`
+	Current          visitLocation       `json:"current"`
+	Recent           []string            `json:"recently_visible"`
+	Installed        []string            `json:"installed"`
+	Memory           memorySnapshot      `json:"memory"`
+	LastDecision     *resourceDecision   `json:"last_decision,omitempty"`
 }
 
 const recentVisitLimit = 12
@@ -244,8 +246,15 @@ func (r predictionRequest) encode() ([]byte, error) {
 			continue
 		}
 		if len(r.Trajectory) <= 1 {
+			if r.Feedback != nil {
+				r.Feedback = nil
+				continue
+			}
 			return nil, fmt.Errorf("预测 JSON 超过 128 KiB (%d bytes)", len(data))
 		}
 		r.Trajectory = r.Trajectory[1:]
+		if r.Feedback != nil && r.Feedback.ForVisit < r.Trajectory[0].ID {
+			r.Feedback = nil
+		}
 	}
 }

@@ -224,6 +224,11 @@ func watch(ctx context.Context) {
 		err := observer.sample(sampleCtx)
 		cancel()
 		recentReclaim := reclaim.sample()
+		nowMS := time.Now().UnixMilli()
+		lostCoverage := previousEnd != 0 && nowMS-previousEnd > (sampleInterval+sampleTimeout).Milliseconds()
+		sender.mu.Lock()
+		sender.feedback.sample(observer.events, previousEnd, nowMS, err != nil || lostCoverage)
+		sender.mu.Unlock()
 		if err != nil {
 			split = true
 			evidence = switchEvidence{}

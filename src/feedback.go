@@ -1,0 +1,131 @@
+package main
+
+import (
+	"encoding/json"
+	"slices"
+	"time"
+
+	"github.com/BlancheNef/phone2/src/action"
+)
+
+const feedbackWindowMS = int64(action.RetainDuration / time.Millisecond)
+
+type sceneForecast struct {
+	Task        string `json:"task"`
+	Alternative string `json:"alternative"`
+	Check       string `json:"check_next"`
+}
+type resourceFeedback struct {
+	Action       string `json:"action"`
+	Target       string `json:"considered_target"`
+	Reason       string `json:"reason"`
+	Window       int64  `json:"window_ms"`
+	Elapsed      int64  `json:"elapsed_since_reply_ms"`
+	Outcome      string `json:"outcome"`
+	ReturnOffset *int64 `json:"return_offset_ms,omitempty"`
+}
+type predictionFeedback struct {
+	ForVisit uint64           `json:"for_visit_id"`
+	Scene    sceneForecast    `json:"scene"`
+	Resource resourceFeedback `json:"resource"`
+}
+
+type forecastRound struct {
+	id                     uint64
+	bundle                 string
+	start, ready           int64
+	firstEntry             map[string]int64 // app changes only, including while HTTP was in flight
+	gap                    bool
+	scene                  sceneForecast
+	action, target, reason string
+}
+type feedbackHistory []forecastRound
+
+func (h *feedbackHistory) start(p predictionRequest, now int64) *predictionFeedback {
+	var prior *predictionFeedback
+	if len(p.Trajectory) > 0 {
+		from := p.Trajectory[len(p.Trajectory)-1].Bundle
+		for i := len(*h) - 1; i >= 0; i-- {
+			r := &(*h)[i]
+			if r.ready == 0 || r.ready > now || r.id >= p.Current.ID ||
+				!slices.ContainsFunc(p.Trajectory, func(v pageVisit) bool { return v.ID == r.id }) {
+				continue
+			}
+			if r.bundle == from || r.bundle == p.Current.Bundle || r.target == from || r.target == p.Current.Bundle {
+				prior = r.snapshot(now)
+				break
+			}
+		}
+	}
+	*h = append(*h, forecastRound{id: p.Current.ID, bundle: p.Current.Bundle, start: now, firstEntry: map[string]int64{}})
+	if len(*h) > recentVisitLimit {
+		*h = (*h)[1:]
+	}
+	return prior
+}
+
+func (h feedbackHistory) sample(events []observationEvent, previous, now int64, gap bool) {
+	for i := range h {
+		r := &h[i]
+		end := now
+		if r.ready != 0 {
+			end = min(now, r.ready+feedbackWindowMS)
+		}
+		if previous != 0 && gap && previous < end && now >= r.start {
+			r.gap = true
+		}
+		for _, e := range events {
+			t := e.at.UnixMilli()
+			if e.kind == "app_changed" && t >= r.start && t <= end {
+				if _, ok := r.firstEntry[e.focus.Bundle]; !ok {
+					r.firstEntry[e.focus.Bundle] = t
+				}
+			}
+		}
+	}
+}
+
+func (h feedbackHistory) complete(id uint64, raw []byte, d resourceDecision, ready int64) {
+	var report struct {
+		Scene      sceneForecast `json:"scene"`
+		Considered *string       `json:"considered_target"`
+		Reason     string        `json:"reason"`
+	}
+	// Older servers don't return considered_target. Never infer it from their prose.
+	if json.Unmarshal(raw, &report) != nil || report.Considered == nil || report.Scene.Task == "" {
+		return
+	}
+	for i := range h {
+		r := &h[i]
+		if r.id != id {
+			continue
+		}
+		r.ready = ready
+		r.scene, r.action, r.target, r.reason = report.Scene, d.Action, *report.Considered, report.Reason
+		return
+	}
+}
+
+func (r forecastRound) snapshot(now int64) *predictionFeedback {
+	f := resourceFeedback{Action: r.action, Target: r.target, Reason: r.reason, Window: feedbackWindowMS, Elapsed: now - r.ready}
+	t, seen := r.firstEntry[r.target]
+	switch {
+	case r.target == "":
+		f.Outcome = "no_target"
+	case seen && t <= r.ready+feedbackWindowMS:
+		offset := t - r.ready
+		f.ReturnOffset = &offset
+		if offset <= 0 {
+			f.Outcome = "before_reply"
+		} else {
+			f.Outcome = "returned_in_window"
+		}
+	case r.gap:
+		f.Outcome = "unknown_gap"
+	case f.Elapsed < feedbackWindowMS:
+		f.Outcome = "pending"
+	default:
+		f.Outcome = "not_observed_in_window"
+	}
+	return &predictionFeedback{r.id, r.scene, f}
+}
