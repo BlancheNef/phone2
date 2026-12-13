@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -38,7 +39,17 @@ func Capture(ctx context.Context, emit func(map[string]any) error) (err error) {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	err = parse(stream, emit, true)
+	var archive *os.File
+	if path := os.Getenv("PHONE2_STARTUP_TRACE_FILE"); path != "" {
+		archive, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			cancel()
+			_ = cmd.Wait()
+			return err
+		}
+		defer func() { err = errors.Join(err, archive.Close()) }()
+	}
+	err = parse(stream, emit, true, archive)
 	if err != nil {
 		cancel()
 	}

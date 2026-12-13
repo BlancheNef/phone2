@@ -202,7 +202,7 @@ func restore(path string) error {
 	return os.Remove(path)
 }
 
-// Background requires one matching process with unprotected background priority.
+// Background checks liveness and identity. The caller checks foreground at execution.
 func Background(ctx context.Context, bundle string) bool {
 	if !packageName.MatchString(bundle) {
 		return false
@@ -225,12 +225,7 @@ func Background(ctx context.Context, bundle string) bool {
 	if err != nil || strings.SplitN(string(name), "\x00", 2)[0] != bundle {
 		return false
 	}
-	value, err := proc.ReadFile("oom_score_adj")
-	if err != nil {
-		return false
-	}
-	adj, err := strconv.Atoi(strings.TrimSpace(string(value)))
-	return err == nil && adj >= minBackgroundAdjustment
+	return true
 }
 
 func retain(ctx context.Context, bundle, dir string, check func(context.Context) error, applied func(string)) (result string, err error) {

@@ -48,7 +48,7 @@ func Replay(ctx context.Context, path string, out io.Writer) error {
 		return err
 	}
 	if decision.Action == "kill" {
-		permitted := allowedKills(p.Current.Bundle, p.Recent, p.Installed, p.Memory, p.KillCandidates)
+		permitted := allowedKills(p.Current.Bundle, p.Recent, p.Installed, p.KillCandidates)
 		if err := validateKill(reply, decision.Target, permitted); err != nil {
 			return err
 		}

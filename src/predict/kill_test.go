@@ -14,7 +14,7 @@ func killRequest() Request {
 	p.Recent = []string{"demo.calc", "demo.removed", "demo.notes", "com.ohos.sceneboard", "demo.inputmethod", "com.huawei.hmos.settings", "demo.calc"}
 	p.Installed = []string{"demo.calc", "demo.notes", "demo.clock", "com.ohos.sceneboard", "demo.inputmethod", "com.huawei.hmos.settings"}
 	p.Memory.Reclaim = &resource.Window{WindowMS: 9000, DirectScan: 12}
-	p.KillCandidates = killCandidates(p.Current.Bundle, p.Recent, p.Installed, p.Memory)
+	p.KillCandidates = killCandidates(p.Current.Bundle, p.Recent, p.Installed)
 	return p
 }
 
@@ -25,10 +25,10 @@ func TestKillCandidates(t *testing.T) {
 	}
 	for _, window := range []*resource.Window{nil, {WindowMS: 9000, FileRefault: 200}, {DirectScan: 1}} {
 		p.Memory.Reclaim = window
-		p.KillCandidates = killCandidates(p.Current.Bundle, p.Recent, p.Installed, p.Memory)
+		p.KillCandidates = killCandidates(p.Current.Bundle, p.Recent, p.Installed)
 		raw, err := p.Encode()
 		var body map[string]any
-		if err != nil || json.Unmarshal(raw, &body) != nil || body["kill_candidates"] != nil {
+		if err != nil || json.Unmarshal(raw, &body) != nil || body["kill_candidates"] == nil {
 			t.Fatal("unexpected kill candidates", string(raw), err)
 		}
 	}

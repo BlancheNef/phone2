@@ -36,7 +36,10 @@ func (s *Sender) EnableExecution(apps, kills, dir string) error {
 		e.kills = strings.Split(kills, ",")
 	}
 	for _, app := range append(slices.Clone(e.apps), e.kills...) {
-		if !observe.ValidBundle(app) || !slices.Contains(e.apps, app) || strings.HasPrefix(app, "com.ohos.") {
+		if app == "*" && apps == "*" {
+			continue
+		}
+		if !observe.ValidBundle(app) || !permitted(e.apps, app) || strings.HasPrefix(app, "com.ohos.") {
 			return errors.New("invalid execution scope")
 		}
 	}
@@ -54,10 +57,14 @@ func (s *Sender) EnableExecution(apps, kills, dir string) error {
 		if err = json.Unmarshal(raw, &sent); err != nil {
 			return nil, err
 		}
-		sent.KillCandidates = slices.DeleteFunc(sent.KillCandidates, func(b string) bool { return !slices.Contains(e.kills, b) })
+		sent.KillCandidates = slices.DeleteFunc(sent.KillCandidates, func(b string) bool { return !permitted(e.kills, b) })
 		return sent.Encode()
 	}
 	return nil
+}
+
+func permitted(scope []string, target string) bool {
+	return observe.ValidBundle(target) && (slices.Contains(scope, target) || len(scope) == 1 && scope[0] == "*")
 }
 
 func (s *Sender) updateStatus(visit uint64, status string) {
@@ -89,9 +96,6 @@ func (s *Sender) stale(visit uint64, target string) string {
 	if _, seen := r.firstEntry[target]; seen {
 		return "returned_too_late"
 	}
-	if r.gap {
-		return "observation_gap"
-	}
 	return ""
 }
 
@@ -116,10 +120,10 @@ func (s *Sender) execute(ctx context.Context, id, visit uint64, body, reply []by
 		log("decision", "not_executed", "none")
 		return
 	}
-	if !slices.Contains(e.apps, target) || !slices.Contains(p.Installed, target) || target == p.Current.Bundle ||
-		!slices.Contains(e.apps, p.Current.Bundle) || p.Current.ID != visit ||
+	if !permitted(e.apps, target) || !slices.Contains(p.Installed, target) || target == p.Current.Bundle ||
+		p.Current.ID != visit ||
 		(d.Action == "retain" && !slices.Contains(p.Recent, target)) ||
-		(d.Action == "kill" && (!slices.Contains(e.kills, target) || !slices.Contains(p.KillCandidates, target))) {
+		(d.Action == "kill" && (!permitted(e.kills, target) || !slices.Contains(p.KillCandidates, target))) {
 		skip("outside_scope")
 		return
 	}

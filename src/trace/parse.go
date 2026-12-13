@@ -21,7 +21,11 @@ type launch struct {
 	bundle string
 	pid    int
 }
-type render struct{ depth, pid int }
+type render struct {
+	depth, pid             int
+	begin, first, firstEnd string
+	firstDepth             int
+}
 
 // Some builds give IconStart a new chain ID. Keep a second, conservative
 // matcher for an isolated request with independently agreeing app evidence.
@@ -107,10 +111,19 @@ func (e evidence) finish(pid int, end float64, live bool) map[string]any {
 }
 
 func Parse(r io.Reader, emit func(map[string]any) error) error {
-	return parse(r, emit, false)
+	return parse(r, emit, false, nil)
 }
 
-func parse(r io.Reader, emit func(map[string]any) error, live bool) error {
+func parse(r io.Reader, emit func(map[string]any) error, live bool, archive *os.File) error {
+	// Save only timing markers, including unresolved frames. Drop unrelated, balanced
+	// render subtrees and preserve the original kernel timestamps and thread IDs.
+	write := func(line string) error {
+		if archive == nil || line == "" {
+			return nil
+		}
+		_, err := archive.WriteString(line + "\n")
+		return err
+	}
 	starts := map[string]*launch{}
 	frames := map[string]*render{}
 	window := newEvidence()
@@ -119,6 +132,9 @@ func parse(r io.Reader, emit func(map[string]any) error, live bool) error {
 	for scan.Scan() {
 		b := scan.Bytes()
 		if bytes.Contains(b, []byte("LOST")) && bytes.Contains(b, []byte("EVENTS")) {
+			if err := write(string(b)); err != nil {
+				return err
+			}
 			clear(starts)
 			clear(frames)
 			window = newEvidence()
@@ -141,6 +157,14 @@ func parse(r io.Reader, emit func(map[string]any) error, live bool) error {
 			continue
 		}
 		if p[0] == "B" && len(p) > 2 {
+			if archive != nil && (strings.Contains(p[2], "AbilityManagerService::StartAbility(") ||
+				strings.Contains(p[2], "AbilityManagerService::StartUIAbilityBySCB(") ||
+				strings.Contains(p[2], "HandleAbilityTransaction(") || strings.Contains(p[2], "IconStart ") ||
+				strings.Contains(p[2], "SetReportRsSceneJankStart receive notification: ")) {
+				if err := write(string(b)); err != nil {
+					return err
+				}
+			}
 			pid, _ := strconv.Atoi(p[1])
 			window.add(p[2], pid, ts)
 		}
@@ -148,14 +172,27 @@ func parse(r io.Reader, emit func(map[string]any) error, live bool) error {
 			if p[0] == "B" {
 				fr.depth++
 				if len(p) > 2 && strings.HasPrefix(p[2], "H:RSJankStats::ReportEventFirstFrame app pid ") {
+					if archive != nil {
+						fr.first, fr.firstDepth, fr.firstEnd = string(b), fr.depth, ""
+					}
 					fr.pid, _ = strconv.Atoi(strings.TrimPrefix(p[2], "H:RSJankStats::ReportEventFirstFrame app pid "))
 				}
 			}
 			if p[0] == "E" {
+				if archive != nil && fr.depth == fr.firstDepth && fr.firstEnd == "" {
+					fr.firstEnd = string(b)
+				}
 				fr.depth--
 				if fr.depth == 0 {
 					delete(frames, tid)
 					if fr.pid > 0 {
+						if archive != nil {
+							for _, line := range []string{fr.begin, fr.first, fr.firstEnd, string(b)} {
+								if err := write(line); err != nil {
+									return err
+								}
+							}
+						}
 						var matched *launch
 						var key string
 						for id, l := range starts {
@@ -199,6 +236,9 @@ func parse(r io.Reader, emit func(map[string]any) error, live bool) error {
 		name := p[2]
 		if name == "H:RenderFrame" {
 			frames[tid] = &render{depth: 1}
+			if archive != nil {
+				frames[tid].begin = string(b)
+			}
 			continue
 		}
 		id := chain.FindStringSubmatch(name)
