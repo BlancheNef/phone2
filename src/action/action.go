@@ -41,6 +41,8 @@ func Run(ctx context.Context, kind, bundle, dir string, check func(context.Conte
 		return "", fmt.Errorf("无效的应用包名 %q", bundle)
 	}
 	switch kind {
+	case "kill":
+		return forceStop(ctx, bundle, check, command)
 	case "retain":
 		return retain(ctx, bundle, dir, check)
 	case "prewarm":
@@ -78,6 +80,30 @@ func Run(ctx context.Context, kind, bundle, dir string, check func(context.Conte
 	default:
 		return "", fmt.Errorf("未知动作 %q", kind)
 	}
+}
+
+// 按包名请求系统停止应用，避免按可能已复用的 PID 直接发送信号。
+func forceStop(ctx context.Context, bundle string, check func(context.Context) error,
+	run func(context.Context, string, ...string) ([]byte, error)) (string, error) {
+	if check == nil {
+		return "", errors.New("kill 需要复核前台应用")
+	}
+	if err := check(ctx); err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	out, err := run(ctx, "aa", "force-stop", bundle)
+	if err != nil {
+		return "", fmt.Errorf("aa force-stop: %w", err)
+	}
+	// 这台设备上，缺少目标应用时 aa 也会以 0 退出。
+	if strings.TrimSpace(string(out)) != "force stop process successfully." {
+		first, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+		return "", fmt.Errorf("系统未确认停止 %s: %.200q", bundle, first)
+	}
+	return "force_stop_accepted", nil
 }
 
 func allowedHAP(path, bundle string) bool {

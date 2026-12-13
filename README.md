@@ -20,7 +20,7 @@
 | [src/resource/](src/resource/) | 解析内存快照，计算内存回收和文件页重新读入的增量。 |
 | [src/behavior/](src/behavior/) | 在手机上保存应用切换记录，刷新和检索个人行为规则。 |
 | [src/predict/](src/predict/) | 构建 v2 请求、异步通信、预测反馈和离线回放。 |
-| [src/action/](src/action/) | 手动保留与预热动作。 |
+| [src/action/](src/action/) | 手动保留、预热或强制停止后台应用。 |
 | [src/trace/](src/trace/) | HiTrace 采集与启动时延解析。 |
 | [src/internal/record/](src/internal/record/) | 各模块共用的事件日志与私有文件写入。 |
 | [tests/](tests/) | 跨模块测试。命令行回放测试用 [合成 trace](tests/testdata/calculator.ftrace) 验证输出的应用包名、启动时延和记录时间，无需连接手机或 ECS。 |
@@ -156,6 +156,14 @@ cd /data/local/tmp/phone2
 ./observe action retain com.huawei.hmos.calculator >> actions.jsonl
 ./observe action prewarm com.huawei.hmos.calculator >> actions.jsonl
 ```
+
+如需单独测试强制停止，先保存目标应用中的工作并将它切到后台。此操作可能中断后台任务或丢失未保存的内容。
+
+```sh
+./observe action kill com.huawei.hmos.calculator >> actions.jsonl
+```
+
+`kill` 仅由手动命令触发，按包名调用系统的 `aa force-stop`。系统明确回复成功时记录 `force_stop_accepted`，之后应用仍可能被重新拉起。命令失败或未收到成功提示时记录 `action_error` 并以非零状态退出。已在前台的目标会跳过，记录 `returned_too_late`。
 
 执行前重新读取前台应用。若目标已在前台，结果为 `returned_too_late`。保留动作针对唯一匹配的后台进程，沿用实验参数：原 `oom_score_adj` 至少为 200 时下调 100，最多持续 45 秒。到期或收到 SIGINT、SIGTERM 时，按包名、PID、进程启动时间及当前分值核验并恢复。异常强杀后，下次 `retain` 会先处理遗留的 `lease.json`。预热从 Bundle Manager 查询已安装 HAP，在单次总计 12 MiB 的预算内读取文件尾部和头部，输出实际读取的字节数。[动作实现](src/action/action.go)
 

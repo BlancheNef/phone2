@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/BlancheNef/phone2/src/action"
-
 	"github.com/BlancheNef/phone2/src/observe"
 	"github.com/BlancheNef/phone2/src/trace"
 )
@@ -39,7 +38,7 @@ func experiment(ctx context.Context, args []string, out io.Writer) error {
 		return trace.Parse(f, emit)
 	case "action":
 		if len(args) != 3 {
-			return fmt.Errorf("用法: observe action <retain|prewarm> <bundle>")
+			return fmt.Errorf("用法: observe action <retain|prewarm|kill> <bundle>")
 		}
 		exe, err := os.Executable()
 		if err != nil {
