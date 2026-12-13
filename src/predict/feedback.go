@@ -19,6 +19,7 @@ type sceneForecast struct {
 	Check       string `json:"check_next"`
 }
 type resourceFeedback struct {
+	Status         string           `json:"execution_status,omitempty"`
 	Action         string           `json:"action"`
 	Target         string           `json:"considered_target"`
 	Reason         string           `json:"reason"`
@@ -39,6 +40,7 @@ type predictionFeedback struct {
 }
 
 type forecastRound struct {
+	status                 string
 	id                     uint64
 	bundle                 string
 	start, ready           int64
@@ -151,6 +153,7 @@ func (h feedbackHistory) complete(id uint64, raw []byte, d resourceDecision, rea
 			continue
 		}
 		r.ready = ready
+		r.status = d.Status
 		r.afterReply = map[string]int64{}
 		for b, t := range r.firstEntry {
 			if t > ready {
@@ -164,6 +167,9 @@ func (h feedbackHistory) complete(id uint64, raw []byte, d resourceDecision, rea
 
 func (r forecastRound) snapshot(now int64) *predictionFeedback {
 	f := resourceFeedback{Action: r.action, Target: r.target, Reason: r.reason, Window: feedbackWindowMS, Elapsed: now - r.ready}
+	if r.status != "not_executed" {
+		f.Status = r.status
+	}
 	for _, b := range r.candidates {
 		at, ok := r.afterReply[b]
 		dt := at - r.ready

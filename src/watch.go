@@ -35,6 +35,12 @@ func watch(ctx context.Context, observer *observe.Observer, local bool) {
 	}
 	endpoint := os.Getenv("PHONE2_PREDICT_URL")
 	sender := predict.NewSender(endpoint)
+	if !local && os.Getenv("PHONE2_EXECUTE_APPS") != "" {
+		if err := sender.EnableExecution(os.Getenv("PHONE2_EXECUTE_APPS"), os.Getenv("PHONE2_KILL_APPS"), os.Getenv("PHONE2_ACTION_DIR")); err != nil {
+			record.Report("execution_config_error", "%v", err)
+			return
+		}
+	}
 	type journalEntry struct {
 		p     trajectory.Snapshot
 		at    time.Time

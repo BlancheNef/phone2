@@ -37,6 +37,11 @@ func command(ctx context.Context, name string, args ...string) ([]byte, error) {
 // Run rechecks device state through check immediately before the action.
 // A retain call holds the lease until expiry or cancellation.
 func Run(ctx context.Context, kind, bundle, dir string, check func(context.Context) error) (string, error) {
+	return RunObserved(ctx, kind, bundle, dir, check, nil)
+}
+
+// A verified lease starts before the delayed restore. Report the two independently.
+func RunObserved(ctx context.Context, kind, bundle, dir string, check func(context.Context) error, applied func(string)) (string, error) {
 	if !packageName.MatchString(bundle) {
 		return "", fmt.Errorf("无效的应用包名 %q", bundle)
 	}
@@ -44,7 +49,7 @@ func Run(ctx context.Context, kind, bundle, dir string, check func(context.Conte
 	case "kill":
 		return forceStop(ctx, bundle, check, command)
 	case "retain":
-		return retain(ctx, bundle, dir, check)
+		return retain(ctx, bundle, dir, check, applied)
 	case "prewarm":
 		data, err := command(ctx, "bm", "dump", "-n", bundle)
 		if err != nil {
@@ -197,7 +202,38 @@ func restore(path string) error {
 	return os.Remove(path)
 }
 
-func retain(ctx context.Context, bundle, dir string, check func(context.Context) error) (result string, err error) {
+// Background requires one matching process with unprotected background priority.
+func Background(ctx context.Context, bundle string) bool {
+	if !packageName.MatchString(bundle) {
+		return false
+	}
+	raw, err := command(ctx, "pidof", bundle)
+	pids := strings.Fields(string(raw))
+	if err != nil || len(pids) != 1 {
+		return false
+	}
+	pid, err := strconv.Atoi(pids[0])
+	if err != nil || pid <= 0 {
+		return false
+	}
+	proc, err := os.OpenRoot(fmt.Sprintf("/proc/%d", pid))
+	if err != nil {
+		return false
+	}
+	defer proc.Close()
+	name, err := proc.ReadFile("cmdline")
+	if err != nil || strings.SplitN(string(name), "\x00", 2)[0] != bundle {
+		return false
+	}
+	value, err := proc.ReadFile("oom_score_adj")
+	if err != nil {
+		return false
+	}
+	adj, err := strconv.Atoi(strings.TrimSpace(string(value)))
+	return err == nil && adj >= minBackgroundAdjustment
+}
+
+func retain(ctx context.Context, bundle, dir string, check func(context.Context) error, applied func(string)) (result string, err error) {
 	unlock, err := lock(dir)
 	if err != nil {
 		return "", err
@@ -266,6 +302,9 @@ func retain(ctx context.Context, bundle, dir string, check func(context.Context)
 	}
 	if strings.TrimSpace(string(current)) != strconv.Itoa(l.Applied) {
 		return "adj_not_confirmed", nil
+	}
+	if applied != nil {
+		applied(fmt.Sprintf("adj_%d_to_%d", l.Before, l.Applied))
 	}
 	select {
 	case <-ctx.Done():

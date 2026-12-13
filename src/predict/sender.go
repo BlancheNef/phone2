@@ -16,6 +16,7 @@ import (
 )
 
 type Sender struct {
+	executor *executor
 	url      string
 	client   *http.Client
 	build    func(context.Context, Request) ([]byte, error)
@@ -65,6 +66,9 @@ func (s *Sender) Submit(ctx context.Context, request Request) {
 			return
 		}
 		record.Report("predict_result", "id=%d elapsed_ms=%d %s", id, time.Since(start).Milliseconds(), result)
+		if s.executor != nil {
+			s.execute(ctx, id, request.Current.ID, body, result)
+		}
 	})
 }
 
@@ -111,6 +115,9 @@ func (s *Sender) RememberAt(visitID uint64, result []byte, received int64) error
 		return fmt.Errorf("未知云端动作 %q", decision.Action)
 	}
 	decision.ForVisit, decision.Status = visitID, "not_executed"
+	if s.executor != nil && decision.Action != "none" {
+		decision.Status = "pending"
+	}
 	s.feedback.complete(visitID, result, decision, received)
 	if s.last == nil || visitID > s.last.ForVisit {
 		s.last = &decision
@@ -118,7 +125,7 @@ func (s *Sender) RememberAt(visitID uint64, result []byte, received int64) error
 	return nil
 }
 
-// 这是对预测结果的校验。watch 不调用 action.Run，也不执行 force-stop。
+// 先核对本次请求中允许的目标。真正执行前还要复核前台和进程。
 func validateKill(raw []byte, target string, permitted []string) error {
 	var reply struct {
 		Considered string `json:"considered_target"`
