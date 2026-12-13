@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/BlancheNef/phone2/src/observe"
+	"github.com/BlancheNef/phone2/src/predict"
 )
 
 // Optional paid integration test. The driver supplies the original request JSON
@@ -37,14 +40,14 @@ func TestReplayFeedbackHTTP(t *testing.T) {
 		body  []byte
 	}
 	var pending []answer
-	s := newPredictionSender(url)
+	s := predict.NewSender(url)
 	scan := bufio.NewScanner(f)
 	scan.Buffer(make([]byte, 4096), 512*1024)
 	for scan.Scan() {
 		var row struct {
 			ID      int
 			At      int64
-			Request predictionRequest
+			Request predict.Request
 			Events  []struct {
 				At     int64
 				Bundle string
@@ -60,26 +63,26 @@ func TestReplayFeedbackHTTP(t *testing.T) {
 				future = append(future, a)
 				continue
 			}
-			if err := s.rememberAt(a.id, a.body, a.ready); err != nil {
+			if err := s.RememberAt(a.id, a.body, a.ready); err != nil {
 				t.Fatal(err)
 			}
 		}
 		pending = future
 		for _, e := range row.Events {
-			var events []observationEvent
+			var events []observe.Event
 			if e.Bundle != "" {
-				events = append(events, sampleEntry(e.At, e.Bundle))
+				events = append(events, observe.Event{Kind: "app_changed", At: time.UnixMilli(e.At), Focus: observe.Foreground{Bundle: e.Bundle}})
 			}
-			s.feedback.sample(events, e.At-1, e.At, e.Gap)
+			s.Sample(events, e.At-1, e.At, e.Gap)
 		}
-		s.prepare(&row.Request, row.At)
-		body, err := row.Request.encode()
+		s.Prepare(&row.Request, row.At)
+		body, err := row.Request.Encode()
 		if err != nil {
 			t.Fatal(err)
 		}
 		start := time.Now()
-		s.captureCandidates(row.Request.Current.ID, body)
-		reply, err := s.post(t.Context(), body)
+		s.CaptureCandidates(row.Request.Current.ID, body)
+		reply, err := s.Post(t.Context(), body)
 		elapsed := time.Since(start).Milliseconds()
 		result := map[string]any{"id": row.ID, "elapsed_ms": elapsed, "feedback": row.Request.Feedback}
 		if err != nil {

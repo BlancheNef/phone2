@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/BlancheNef/phone2/src/action"
+
+	"github.com/BlancheNef/phone2/src/observe"
 	"github.com/BlancheNef/phone2/src/trace"
 )
 
@@ -48,7 +50,7 @@ func experiment(ctx context.Context, args []string, out io.Writer) error {
 		check := func(ctx context.Context) error {
 			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
-			focus, err := currentForeground(ctx)
+			focus, err := observe.CurrentForeground(ctx)
 			if err != nil {
 				return err
 			}

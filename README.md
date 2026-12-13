@@ -14,9 +14,15 @@
 
 | 目录 | 内容 |
 | --- | --- |
-| [src/](src/) | `observe` 命令入口、页面观测、上下文汇总和预测请求发送。 |
+| [src/](src/) | [命令入口](src/main.go)、[实时循环](src/watch.go)、[手动实验命令](src/experiment.go) 和兼容已有脚本的回放测试入口。 |
+| [src/observe/](src/observe/) | 前台窗口、控件树、触摸和手势关联，输出按时间排列的观测事件。 |
+| [src/trajectory/](src/trajectory/) | 合并同页操作，维护近期轨迹和早期页面索引。 |
+| [src/resource/](src/resource/) | 解析内存快照，计算内存回收和文件页重新读入的增量。 |
+| [src/behavior/](src/behavior/) | 在手机上保存应用切换记录，刷新和检索个人行为规则。 |
+| [src/predict/](src/predict/) | 构建 v2 请求、异步通信、预测反馈和离线回放。 |
 | [src/action/](src/action/) | 手动保留与预热动作。 |
 | [src/trace/](src/trace/) | HiTrace 采集与启动时延解析。 |
+| [src/internal/record/](src/internal/record/) | 各模块共用的事件日志与私有文件写入。 |
 | [tests/](tests/) | 跨模块测试。命令行回放测试用 [合成 trace](tests/testdata/calculator.ftrace) 验证输出的应用包名、启动时延和记录时间，无需连接手机或 ECS。 |
 
 同包单元测试以 `_test.go` 结尾，和实现放在同一目录，可以直接验证包内逻辑。在仓库根目录用电脑本机的 Go 环境运行测试，再设置下一节的手机交叉编译变量。
@@ -25,6 +31,7 @@
 go test ./...        # 全部测试
 go test ./src/...    # 同包单元测试
 go test ./tests/...  # 跨模块测试
+go test -tags roleprobe ./src/...  # 含实验用页面选择器
 ```
 
 ## 编译并部署到手机
@@ -95,7 +102,7 @@ hdc shell 'PHONE2_PREDICT_URL=http://server.example.com:4056/predict /data/local
 
 看到 `baseline` 后，依次滚动列表、打开详情、切换应用，每一步停稳再看输出。相邻两帧有同一列表项发生位移时输出 `same_page_list_moved`；仅观测到条目增减时输出 `same_page_items_changed`。这两种事件描述界面变化，也可能由内容刷新引起。
 
-同一应用出现新的页面结构，且下一次采样仍支持这次变化时，输出 `page_changed`。前台包名改变时直接输出 `app_changed`，随后为新应用建立基准。采样之间很快发生又恢复的变化可能漏过。[实时观测实现](src/watch.go)
+同一应用出现新的页面结构，且下一次采样仍支持这次变化时，输出 `page_changed`。启用交互观测后，有手势证据时可在第一帧确认。前台包名改变时直接输出 `app_changed`，随后为新应用建立基准。采样之间很快发生又恢复的变化可能漏过。[实时观测实现](src/observe/observer.go)
 
 每次预测先打印 `predict_request` 和一行完整的请求 JSON，再以相同的 `id` 打印 `predict_result`、HTTP 往返耗时和云端返回的完整 JSON。失败时打印 `predict_error`。多次切换的回复可能乱序，按本次进程内的编号配对。省略 `PHONE2_PREDICT_URL` 可使用原有的本地预览模式。
 
@@ -109,20 +116,20 @@ if ($last) { ($last | ConvertFrom-Json) | Select-Object event, trajectory, curre
 
 每次请求以 `schema_version: 2` 标记。`event` 指明本次切换，`trajectory` 保存最近已结束的停留，`current` 描述新页。资源 Agent 还会收到整机内存快照和可选的上次建议。更新时先部署支持 v2 的 cloud2，再启动新版手机端。[v2 请求示例](docs.md#v2-请求设计)
 
-## 观测与上下文汇总的分工
+## 从一次操作到预测请求
 
-| 文件 | 用途 |
-| --- | --- |
-| [observe.go](src/observe.go) | 实现前台窗口查询、控件树读取及字段过滤、两帧页面比较。包含命令行入口，可用 `observe compare <上一帧.json> <当前帧.json>` 单独检查换页判断。 |
-| [watch.go](src/watch.go) | 实现 `observe watch`。它保存当前应用、页面基准、候选新页和可见列表项，在连续采样中确认事件。每轮共用 5 秒超时，失败后继续下一轮。 |
-| [context.go](src/context.go) | 按一次页面停留累计列表变化，用页面摘要和设备资源状态生成请求 JSON。 |
-| [predict.go](src/predict.go) | 异步组装、打印和发送请求，记录云端回复或错误。 |
+从 [watch.go](src/watch.go) 可以顺着一次采样读完整个流程。
 
-这些文件一起编译为同一个 `observe` 程序。采样流程、事件含义和两轮真机超时对照见 [观测模块说明](docs.md)。
+1. [Observer.Sample](src/observe/observer.go) 产生 `observe.Event`。本轮导出控件树失败时，仍保留此前已经观测到的应用切换。
+2. [Summary.Accept](src/trajectory/summary.go) 将同页操作合并在当前停留中，遇到切换边界并拿到新页或缺页结果后生成 `trajectory.Snapshot`。
+3. [NewRequest](src/predict/request.go) 将快照放进 v2 请求。[Sender](src/predict/sender.go) 结合历史反馈异步补充设备信息、匹配规则并发送，采样循环可继续运行。
+4. 确认过的应用切换另交给 [行为日志](src/behavior/journal.go)。`interactions` 本地模式只展示操作摘要，跳过预测请求和行为写入。
+
+采样流程、事件含义和两轮真机超时对照见 [观测模块说明](docs.md)。
 
 ## 理解观测结果
 
-窗口管理服务给出当前焦点的 `WinId`。程序在同一份窗口表中找到对应 PID，再从进程的 `cmdline` 读取名称。因此，`bundle` 的判断依赖于焦点进程按包名命名；同一应用也可能拥有多个窗口。字段含义、读取过程和失败情况见 [observe 模块说明](docs.md)，对应代码见 [observe.go](src/observe.go)。
+窗口管理服务给出当前焦点的 `WinId`。程序在同一份窗口表中找到对应 PID，再从进程的 `cmdline` 读取名称。`bundle` 的判断依赖于焦点进程按包名命名。同一应用也可能拥有多个窗口。字段含义、读取过程和失败情况见 [observe 模块说明](docs.md)，对应代码见 [foreground.go](src/observe/foreground.go)。
 
 ## 手动实验命令
 

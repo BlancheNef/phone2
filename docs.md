@@ -1,13 +1,13 @@
 # observe · 手机上的界面观测
 
-在手机上调用一次 `currentForeground`，得到一次焦点窗口观测。比如用户刚从计算器切到设置，下一次采样就可以读到设置的包名。两次采样之间发生过哪些切换，需要调用方结合时间线判断。[实现](src/observe.go)
+在手机上调用一次 `CurrentForeground`，得到一次焦点窗口观测。比如用户刚从计算器切到设置，下一次采样就可以读到设置的包名。两次采样之间发生过哪些切换，需要调用方结合时间线判断。[实现](src/observe/foreground.go)
 
-`observe.go` 提供三个基本操作：读前台应用、读指定窗口的控件树、比较两棵树是否有换页证据。`watch.go` 把它们串成持续运行的采样循环，将结构化事件交给同一进程内的 `context.go`。[单次观测](src/observe.go) · [连续观测](src/watch.go) · [上下文汇总](src/context.go)
+从 [命令入口](src/main.go) 进入 [watch 循环](src/watch.go)。[前台读取](src/observe/foreground.go) 和 [控件树比较](src/observe/layout.go) 为 [Observer.Sample](src/observe/observer.go) 提供观测依据。[轨迹汇总](src/trajectory/summary.go) 接收这些事件，生成供 [预测模块](src/predict/request.go) 使用的快照。
 
 ## 前台应用的输入和输出
 
 ```go
-func currentForeground(ctx context.Context) (Foreground, error)
+func CurrentForeground(ctx context.Context) (Foreground, error)
 ```
 
 调用方只传入 `ctx`，用它控制 `hidumper` 命令的取消和超时。当前命令行入口设置了 5 秒超时。窗口 ID、PID 和包名都由函数在手机上读取，调用前无需知道用户打开了哪个应用。
@@ -36,13 +36,13 @@ func currentForeground(ctx context.Context) (Foreground, error)
 
 ## 指定窗口的控件树
 
-`readControlTree(ctx, windowID)` 接收刚读到的数字窗口 ID，运行 `uitest dumpLayout -w <windowID> -p <path>`。系统工具把原始布局写到手机上的独立私有临时目录。Go 读取并解析 JSON，递归删除每个节点上的 `text`、`hint` 和 `originalText`，函数返回时清理临时目录。
+`ReadControlTree(ctx, windowID)` 接收刚读到的数字窗口 ID，运行 `uitest dumpLayout -w <windowID> -p <path>`。系统工具把原始布局写到手机上的独立私有临时目录。Go 读取并解析 JSON，递归删除每个节点上的 `text`、`hint`、`originalText`、`accessibilityText` 和 `description`，函数返回时清理临时目录。
 
 返回的 `*ControlNode` 是根节点。`Attributes` 保存其余属性，例如系统提供的 `type`、`pagePath`、`visible`、`bounds` 和 `accessibilityId`。`Children` 保留直接子节点及其顺序。连续观测在手机内存中比较过滤后的树，向标准输出写事件。整个过程无需截图。
 
 ## 两棵树怎样判断换页
 
-`pageChanged(previous, current)` 比较同一应用的两棵树。它跳过不可见子树，从可见节点取第一个非空 `pagePath`，并记录 `NavBar`、`NavDestination`、`Tabs`、`Web` 的嵌套关系。`ListItem` 和 `GridItem` 内的内容不参与比较，因此滚动加载的新卡片不会单凭卡片结构触发换页。
+`PageChanged(previous, current)` 比较同一应用的两棵树。它跳过不可见子树，从可见节点取第一个非空 `pagePath`，并记录 `NavBar`、`NavDestination`、`Tabs`、`Web` 的嵌套关系。`ListItem` 和 `GridItem` 内的内容不参与比较，因此滚动加载的新卡片不会单凭卡片结构触发换页。
 
 两侧都有路径且路径不同，或两侧都有导航容器且嵌套关系不同，函数返回 `true`。返回 `false` 表示当前证据不足。两个页面若共用路径和导航结构，仍可能漏判。可以用两份已保存的布局离线复查这一判断：
 
@@ -54,11 +54,11 @@ func currentForeground(ctx context.Context) (Foreground, error)
 
 运行方式见 [本地观察真实交互](README.md#本地观察真实交互)。`interactions` 与启用了 `PHONE2_INTERACTION_APPS` 的 `watch` 共用同一条采集路径。前者只输出本地诊断。后者将操作附在已结束停留的 `trajectory[].activity.interaction_sequence` 中。未启用时维持原有的页面采样。
 
-1. [interaction.go](src/interaction.go) 从窗口表查找焦点、主屏大小、锁屏和输入法窗口。只为指定前台应用打开指触设备。采样前后核对焦点和显示状态，发生变化时丢弃这轮结果、关闭触摸流并清空缓存。发现隐私窗口时跳过采集。窗口状态依赖轮询，极短的浮层可能无法被发现。
-2. [inspector.go](src/inspector.go) 从 `hidumper -s WindowManagerService -a "-w <窗口号> -inspector"` 的输出逐行读取结构字段，用 `childSize` 还原父子关系。窗口号、包名和树完整性必须匹配。不可见祖先的整棵子树都被剔除，坐标和祖先范围及屏幕求交。若两张整屏导航页同时可见，只保留横向对齐的页面。解析忽略文字、提示、辅助文字等内容。此来源不提供 `pagePath`，主要靠导航容器判断换页。
-3. [touch.go](src/touch.go) 从 sysfs 找到 `input_mt_wrapper`，按系统报告的坐标轴范围映射到屏幕。当前按实测的 Linux ARM64 小端 24 字节记录和单指协议处理。多指、丢包或坐标不完整时放弃手势。只在内存中保留关联所需的短期坐标。
-4. [gesture.go](src/gesture.go) 缓存最近 8 帧，在手指按下时查找已经完成读取的最新帧。超过 1.5 秒或目标不明确时标为 `unknown`。轻触匹配可点击控件，滑动匹配起点处的可滚动容器。用短边约 4% 区分点击抖动与滑动，按住至少 500 毫秒记为长按。`side_swipe` 和 `bottom_swipe_up` 只描述手势形状，系统是否返回或进入桌面要结合随后页面和焦点判断。
-5. [watch.go](src/watch.go) 空闲时以 1 秒为目标间隔。手势结束会唤醒采样，接下来 2 秒以 200 毫秒为目标间隔。单轮超时仍为 5 秒。首帧既无可交互控件也无导航容器时，额外等一轮，减少临时启动窗口对上下文的影响。若手势后采到不同的页面结构，可立即确认换页。没有手势证据时沿用连续两帧确认。点击本身不触发预测。
+1. [interaction.go](src/observe/interaction.go) 从窗口表查找焦点、主屏大小、锁屏和输入法窗口。只为指定前台应用打开指触设备。采样前后核对焦点和显示状态，发生变化时丢弃这轮结果、关闭触摸流并清空缓存。发现隐私窗口时跳过采集。窗口状态依赖轮询，极短的浮层可能无法被发现。
+2. [inspector.go](src/observe/inspector.go) 从 `hidumper -s WindowManagerService -a "-w <窗口号> -inspector"` 的输出逐行读取结构字段，用 `childSize` 还原父子关系。窗口号、包名和树完整性必须匹配。不可见祖先的整棵子树都被剔除，坐标和祖先范围及屏幕求交。若两张整屏导航页同时可见，只保留横向对齐的页面。解析忽略文字、提示、辅助文字等内容。此来源不提供 `pagePath`，主要靠导航容器判断换页。
+3. [touch.go](src/observe/touch.go) 从 sysfs 找到 `input_mt_wrapper`，按系统报告的坐标轴范围映射到屏幕。当前按实测的 Linux ARM64 小端 24 字节记录和单指协议处理。多指、丢包或坐标不完整时放弃手势。只在内存中保留关联所需的短期坐标。
+4. [gesture.go](src/observe/gesture.go) 缓存最近 8 帧，在手指按下时查找已经完成读取的最新帧。超过 1.5 秒或目标不明确时标为 `unknown`。轻触匹配可点击控件，滑动匹配起点处的可滚动容器。用短边约 4% 区分点击抖动与滑动，按住至少 500 毫秒记为长按。`side_swipe` 和 `bottom_swipe_up` 只描述手势形状，系统是否返回或进入桌面要结合随后页面和焦点判断。
+5. [Observer.Wait](src/observe/observer.go) 空闲时以 1 秒为目标间隔。手势结束会唤醒采样，接下来 2 秒以 200 毫秒为目标间隔。单轮超时仍为 5 秒。首帧既无可交互控件也无导航容器时，额外等一轮，减少临时启动窗口对上下文的影响。若手势后采到不同的页面结构，可立即确认换页。没有手势证据时沿用连续两帧确认。点击本身不触发预测。
 
 例如在历史列表滑动再点返回，上一页活动摘要中的交互部分为
 
@@ -82,7 +82,7 @@ func currentForeground(ctx context.Context) (Foreground, error)
 3. **确认页面变化。** 首份有页面证据的树建立 `baseline`。出现换页证据时先暂存候选树。下一份有效树若仍区别于基准，且与候选树没有新的换页证据，才输出 `page_changed`。这一步可以滤掉短暂的切页动画，也可能漏掉很快返回的页面。
 4. **比较同页列表。** 在同一可定位滚动容器内，用 `accessibilityId` 对齐可见列表项，比较其左上角坐标。同一项移动时输出 `same_page_list_moved`；仅有条目增减时输出 `same_page_items_changed`。滚动和内容刷新都可能产生这些变化。稳定页面可以连续多轮没有新日志。
 
-循环使用 1 秒 ticker，串行采样。单帧处理超过 1 秒时，后续帧要等本帧结束。每轮只创建一个 **5 秒** 的 context，前后两次 `hidumper` 和中间的 `dumpLayout` 共用它。本地文件读取、JSON 解析和比较是同步操作，因此实际整轮耗时可能略超过 5 秒。单次失败输出 `sample_error`，循环继续。
+默认循环以 1 秒为目标间隔，串行采样。单帧处理超过 1 秒时，后续帧要等本帧结束。每轮只创建一个 **5 秒** 的 context，前后两次 `hidumper` 和中间的 `dumpLayout` 共用它。本地文件读取、JSON 解析和比较是同步操作，因此实际整轮耗时可能略超过 5 秒。单次失败输出 `sample_error`，循环继续。
 
 ## 旧版预测 JSON 与真机记录
 
@@ -94,7 +94,7 @@ func currentForeground(ctx context.Context) (Foreground, error)
 
 请求还包含前台包名、按最近出现顺序去重的应用列表（最新在末尾）、`bm dump -a` 得到的已安装包，以及从 `/proc/meminfo` 得到的可用内存（MiB）。确认切换后，手机保存该事件的页面摘要和近期应用快照，在独立协程中读取资源、打印 JSON 并向 `PHONE2_PREDICT_URL` 发出相同的请求体。该变量留空时只打印请求。资源读取失败或请求超过 cloud2 的 128 KiB 限制时输出 `predict_preview_error`。
 
-等待回复期间，`watch` 继续按原有的 5 秒采样期限工作。HTTP 超时单独设为 75 秒，以容纳云端串行调用两个 Agent。成功时 `predict_result` 打印请求编号、耗时和结果，网络或服务端错误记为 `predict_error`。手机仅记录候选动作。退出 `watch` 时会取消在途请求。[发送实现](src/predict.go)
+等待回复期间，`watch` 继续按原有的 5 秒采样期限工作。HTTP 超时单独设为 75 秒，以容纳云端串行调用两个 Agent。成功时 `predict_result` 打印请求编号、耗时和结果，网络或服务端错误记为 `predict_error`。手机仅记录候选动作。退出 `watch` 时会取消在途请求。[发送实现](src/predict/sender.go)
 
 ### 知乎首页进入正文
 
@@ -127,7 +127,7 @@ func currentForeground(ctx context.Context) (Foreground, error)
 
 首页停留的 9.817 秒里，3 帧看到已有列表项移动，另有 2 帧只看到条目增减。这些帧共同计入 `previous`，在确认进入正文时随同一份 JSON 输出。两页的路径都是 `pages/Index`。此次换页的证据来自导航容器，首页的 `/NavBar` 和嵌套标签页变成了正文的 `/NavDestination`。
 
-原记录中有两个控件用图片 URL 作为 ID。读取控件树时，`readControlTree` 递归移除 `text`、`hint` 和 `originalText`。随后，`describePage` 为前后页生成 `visible_control_ids` 时，会去掉 ID 首尾空白，跳过空值以及以 `协议名://`、`//`、`data:`、`blob:`、`mailto:` 或 `tel:` 开头的值（忽略大小写），将其余可见 ID 去重并排序。因此正文摘要保留了 `toolbar` 和 `PageFrame#UntitledPage` 等 6 个控件 ID。[页面摘要实现](src/context.go)
+原记录中有两个控件用图片 URL 作为 ID。读取控件树时，`ReadControlTree` 递归移除 `text`、`hint` 和 `originalText`。随后，`DescribePage` 为前后页生成 `visible_control_ids` 时，会去掉 ID 首尾空白，跳过空值以及以 `协议名://`、`//`、`data:`、`blob:`、`mailto:` 或 `tel:` 开头的值（忽略大小写），将其余可见 ID 去重并排序。因此正文摘要保留了 `toolbar` 和 `PageFrame#UntitledPage` 等 6 个控件 ID。[页面摘要实现](src/observe/page.go)
 
 ## v2 请求设计
 
