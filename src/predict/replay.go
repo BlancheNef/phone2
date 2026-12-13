@@ -43,6 +43,16 @@ func Replay(ctx context.Context, path string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	var decision resourceDecision
+	if err := json.Unmarshal(reply, &decision); err != nil {
+		return err
+	}
+	if decision.Action == "kill" {
+		permitted := allowedKills(p.Current.Bundle, p.Recent, p.Installed, p.Memory, p.KillCandidates)
+		if err := validateKill(reply, decision.Target, permitted); err != nil {
+			return err
+		}
+	}
 	_, err = fmt.Fprintln(out, string(reply))
 	return err
 }

@@ -4,6 +4,8 @@
 
 ## 上一轮预测的反馈
 
+云端可建议 `retain`、`prewarm`、`kill` 或 `none`。`watch` 只记录这些建议，均标记为 `not_executed`。最近回收窗口有直接扫描时，手机才会随请求附带可供评估的 `kill_candidates`。手机按发出请求时的候选名单核对 `kill` 回复。目标不在名单中，或与 `considered_target` 不一致时，拒绝更新预测记录。若该应用在回包后 45 秒内返回，表示停止它可能影响体验。
+
 `watch` 向 v2 服务声明 `feedback_window_ms=45000`。收到建议后，手机在本次观测会话内保留场景假设、可核对的后续行为、实际考虑的后台目标及理由。下次预测最多带一条相关的 `prediction_feedback`。只选已收到回复、来源页仍在近期轨迹里、且与本次切换一端有关的最近记录。进程重启后从空记录开始。原有本机调试日志仍记录请求及回复。
 
 窗口从手机收到建议时起算。观察到目标切回时记录相对回包的毫秒数；回包前已返回单列。窗口未满为 `pending`，采样不完整且没有直接观察到返回为 `unknown_gap`，完整到期仍未见目标才写 `not_observed_in_window`。没有考虑目标时写 `no_target`。未执行的保留建议不代表节省了启动时延。旧服务不返回新字段时，手机仍可工作，不生成假想的反馈。
@@ -163,7 +165,7 @@ cd /data/local/tmp/phone2
 ./observe action kill com.huawei.hmos.calculator >> actions.jsonl
 ```
 
-`kill` 仅由手动命令触发，按包名调用系统的 `aa force-stop`。系统明确回复成功时记录 `force_stop_accepted`，之后应用仍可能被重新拉起。命令失败或未收到成功提示时记录 `action_error` 并以非零状态退出。已在前台的目标会跳过，记录 `returned_too_late`。
+实际停止应用仍仅由手动命令触发，按包名调用系统的 `aa force-stop`。系统明确回复成功时记录 `force_stop_accepted`，之后应用仍可能被重新拉起。命令失败或未收到成功提示时记录 `action_error` 并以非零状态退出。已在前台的目标会跳过，记录 `returned_too_late`。
 
 执行前重新读取前台应用。若目标已在前台，结果为 `returned_too_late`。保留动作针对唯一匹配的后台进程，沿用实验参数：原 `oom_score_adj` 至少为 200 时下调 100，最多持续 45 秒。到期或收到 SIGINT、SIGTERM 时，按包名、PID、进程启动时间及当前分值核验并恢复。异常强杀后，下次 `retain` 会先处理遗留的 `lease.json`。预热从 Bundle Manager 查询已安装 HAP，在单次总计 12 MiB 的预算内读取文件尾部和头部，输出实际读取的字节数。[动作实现](src/action/action.go)
 

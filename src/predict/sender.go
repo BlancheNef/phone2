@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -84,7 +85,20 @@ func (s *Sender) RememberAt(visitID uint64, result []byte, received int64) error
 	if err := json.Unmarshal(result, &decision); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	switch decision.Action {
+	case "kill":
+		var permitted []string
+		for _, round := range s.feedback {
+			if round.id == visitID {
+				permitted = round.killCandidates
+				break
+			}
+		}
+		if err := validateKill(result, decision.Target, permitted); err != nil {
+			return err
+		}
 	case "retain", "prewarm":
 		if decision.Target == "" {
 			return fmt.Errorf("云端候选动作缺少目标")
@@ -97,11 +111,23 @@ func (s *Sender) RememberAt(visitID uint64, result []byte, received int64) error
 		return fmt.Errorf("未知云端动作 %q", decision.Action)
 	}
 	decision.ForVisit, decision.Status = visitID, "not_executed"
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.feedback.complete(visitID, result, decision, received)
 	if s.last == nil || visitID > s.last.ForVisit {
 		s.last = &decision
+	}
+	return nil
+}
+
+// 这是对预测结果的校验。watch 不调用 action.Run，也不执行 force-stop。
+func validateKill(raw []byte, target string, permitted []string) error {
+	var reply struct {
+		Considered string `json:"considered_target"`
+	}
+	if !slices.Contains(permitted, target) {
+		return fmt.Errorf("kill 目标不在本次请求候选中")
+	}
+	if json.Unmarshal(raw, &reply) != nil || reply.Considered != target {
+		return fmt.Errorf("kill 目标与反馈对象不一致")
 	}
 	return nil
 }

@@ -196,6 +196,12 @@ func CurrentForeground(ctx context.Context) (Foreground, error)
 
 watch 每轮采样后读取一次 `/proc/vmstat`。当最近 10 秒内至少有两个可用样本时，在请求的 `memory` 内附加例如 `"reclaim":{"window_ms":9021,"direct_scan_pages":0,"file_refault_pages":29}`（示意）。手机取窗口两端的计数差。时间倒退、计数回退、字段缺失或读失败时不沿用旧差值。首次采样和长间隔后的首个样本省略该对象。两个零仅表示窗口内未观测到这两类事件。直接回收扫描不会告诉我们用户等待了多久，文件页重新访问也不能直接换算成 I/O 时延。
 
+### 停止应用建议
+
+当 `memory.reclaim.direct_scan_pages > 0` 时，手机从近期可见且已安装的包中排除本次前台、`com.ohos.*`、名称含 `inputmethod` 的包及 `com.huawei.hmos.settings`、`com.huawei.hmos.systemui`。剩余包名作为顶层 `kill_candidates`，空列表省略。名单只限定建议范围，无法确认进程存活或后台任务状态。手机使用发起请求时的名单核对返回值，名单过期或目标不符时丢弃该建议。
+
+`last_decision.action` 和 `prediction_feedback.resource.action` 都可以为 `kill`。回包前已返回表示建议过晚，窗口内返回提示可能误停，未观察到返回也不能证明实际收益。在线观测不执行停止动作。
+
 ## 真机验证与当前范围
 
 知乎真机测试中，首页滚动表现为同页列表项移动或增减。进入正文和返回首页时，窗口和 `pagePath` 都保持不变（`148`、`pages/Index`），两次都记录到了 `page_changed`。切到计算器则记录为 `app_changed`。

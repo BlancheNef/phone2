@@ -7,6 +7,7 @@ import (
 
 	"github.com/BlancheNef/phone2/src/action"
 	"github.com/BlancheNef/phone2/src/observe"
+	"github.com/BlancheNef/phone2/src/resource"
 	"github.com/BlancheNef/phone2/src/trajectory"
 )
 
@@ -44,6 +45,7 @@ type forecastRound struct {
 	firstEntry             map[string]int64 // app changes only, including while HTTP was in flight
 	afterReply             map[string]int64
 	candidates             []string // actual retain candidates of the issued request
+	killCandidates         []string // only targets sent for this visit
 	gap                    bool
 	scene                  sceneForecast
 	action, target, reason string
@@ -53,8 +55,10 @@ type forecastRound struct {
 // actually went on the wire, not a guessed candidate or today's app list.
 func (s *Sender) CaptureCandidates(id uint64, body []byte) {
 	var sent struct {
-		Recent    []string `json:"recently_visible"`
-		Installed []string `json:"installed"`
+		Recent         []string        `json:"recently_visible"`
+		Installed      []string        `json:"installed"`
+		KillCandidates []string        `json:"kill_candidates"`
+		Memory         resource.Memory `json:"memory"`
 	}
 	if json.Unmarshal(body, &sent) != nil {
 		return
@@ -68,6 +72,8 @@ func (s *Sender) CaptureCandidates(id uint64, body []byte) {
 	for i := range s.feedback {
 		r := &s.feedback[i]
 		if r.id == id {
+			r.candidates = nil
+			r.killCandidates = allowedKills(r.bundle, sent.Recent, sent.Installed, sent.Memory, sent.KillCandidates)
 			for _, b := range sent.Recent {
 				if b != r.bundle && installed[b] {
 					r.candidates = append(r.candidates, b)
