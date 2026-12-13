@@ -1,10 +1,10 @@
 # phone2 · 手机端界面观测
 
-`phone2` 是端云协同资源调度实验的 Go 手机端。默认命令读取一次前台应用并退出。`watch` 持续比较焦点和控件树，合并同页列表变化。配置 cloud2 地址后，切 App 或明显换页会异步调用 `POST /predict`。当前阶段将云端候选动作作为观测结果打印。
+`phone2` 是端云协同资源调度实验的 Go 手机端。默认命令读取一次前台应用并退出。`watch` 持续比较焦点和控件树，合并同页列表变化。配置 cloud2 地址后，切 App 或明显换页会异步调用 `POST /predict`。默认只打印建议，也可以[启用真实调度](#启用真实调度)。
 
 ## 上一轮预测的反馈
 
-云端可建议 `retain`、`prewarm`、`kill` 或 `none`。`watch` 只记录这些建议，均标记为 `not_executed`。最近回收窗口有直接扫描时，手机才会随请求附带可供评估的 `kill_candidates`。手机按发出请求时的候选名单核对 `kill` 回复。目标不在名单中，或与 `considered_target` 不一致时，拒绝更新预测记录。若该应用在回包后 45 秒内返回，表示停止它可能影响体验。
+云端可建议 `retain`、`prewarm`、`kill` 或 `none`。手机按发出请求时的 `kill_candidates` 核对 `kill` 回复。目标不在名单中，或与 `considered_target` 不一致时，拒绝更新预测记录。若该应用在回包后 45 秒内返回，表示停止它可能影响体验。内存回收统计供模型权衡，零扫描量也可以有候选。
 
 `watch` 向 v2 服务声明 `feedback_window_ms=45000`。收到建议后，手机在本次观测会话内保留场景假设、可核对的后续行为、实际考虑的后台目标及理由。下次预测最多带一条相关的 `prediction_feedback`。只选已收到回复、来源页仍在近期轨迹里、且与本次切换一端有关的最近记录。进程重启后从空记录开始。原有本机调试日志仍记录请求及回复。
 
@@ -149,9 +149,27 @@ export PHONE2_BEHAVIOR_DIR=/data/local/tmp/phone2/behavior
 
 已配置上述环境变量时也可以手动执行 `./observe behavior refresh`。用 `./observe predict replay request.json` 可将已过滤的 v2 请求和本机命中的规则一起发往服务，打印回包。省略 `PHONE2_PREDICT_URL` 时只打印组装好的请求。回放和归纳都不会执行保留或预热。
 
+### 启用真实调度
+
+仅在有权限的实验手机上启用。先把受信任的预测服务转发到手机的回环端口，再在手机 shell 中运行。示例允许计算器参与保留、预热和停止。强制停止可能中断后台任务并丢失未保存内容。
+
+```sh
+cd /data/local/tmp/phone2
+PHONE2_PREDICT_URL=http://127.0.0.1:24056/predict \
+PHONE2_ACTION_DIR="$PWD/leases" \
+PHONE2_EXECUTE_APPS=com.huawei.hmos.calculator \
+PHONE2_KILL_APPS=com.huawei.hmos.calculator \
+./observe watch
+```
+
+- `PHONE2_EXECUTE_APPS` 留空时只记录。填写逗号分隔的包名或 `'*'` 开启执行。此时预测端点必须为 `http://127.0.0.1[:端口]/predict`，动作目录必须是绝对路径。
+- 开启执行时，`PHONE2_KILL_APPS` 单独控制停止候选，默认为空。它须为执行范围的子集。两项均为 `'*'` 时，所有符合对应动作条件的应用都可参与。
+- [执行器](src/predict/execute.go) 复核停留编号、当前前台与目标资格。前台变化、目标已返回、同一目标正在执行等情况均会给出跳过原因。停止前还需确认目标在后台。
+- 用请求编号 `id` 关联 `predict_result` 和 `action_result`。后者的 `decision` 记录 `executed`、`skipped`、`failed` 或 `not_executed`。保留期结束另记 `lease_end`，关闭租期时若系统已改分值则保留系统设置。
+
 ### 手动资源动作与首帧计时
 
-`watch` 继续记录云端建议。手动动作与启动计时使用同一份 ARM64 可执行文件的独立子命令。以下示例在手机 shell 中运行，目标包应按实际实验选择。
+手动动作与启动计时使用同一份 ARM64 可执行文件的独立子命令。以下示例在手机 shell 中运行，目标包应按实际实验选择。
 
 ```sh
 cd /data/local/tmp/phone2
@@ -165,13 +183,13 @@ cd /data/local/tmp/phone2
 ./observe action kill com.huawei.hmos.calculator >> actions.jsonl
 ```
 
-实际停止应用仍仅由手动命令触发，按包名调用系统的 `aa force-stop`。系统明确回复成功时记录 `force_stop_accepted`，之后应用仍可能被重新拉起。命令失败或未收到成功提示时记录 `action_error` 并以非零状态退出。已在前台的目标会跳过，记录 `returned_too_late`。
+停止应用按包名调用系统的 `aa force-stop`。系统明确回复成功时记录 `force_stop_accepted`，之后应用仍可能被重新拉起。命令失败或未收到成功提示时，手动命令记录 `action_error` 并以非零状态退出。已在前台的目标会跳过，记录 `returned_too_late`。
 
 执行前重新读取前台应用。若目标已在前台，结果为 `returned_too_late`。保留动作针对唯一匹配的后台进程，沿用实验参数：原 `oom_score_adj` 至少为 200 时下调 100，最多持续 45 秒。到期或收到 SIGINT、SIGTERM 时，按包名、PID、进程启动时间及当前分值核验并恢复。异常强杀后，下次 `retain` 会先处理遗留的 `lease.json`。预热从 Bundle Manager 查询已安装 HAP，在单次总计 12 MiB 的预算内读取文件尾部和头部，输出实际读取的字节数。[动作实现](src/action/action.go)
 
 ```sh
-./observe trace >> timings.jsonl
+PHONE2_STARTUP_TRACE_FILE="$PWD/saved.ftrace" ./observe trace >> timings.jsonl
 ./observe trace replay saved.ftrace > replay.jsonl
 ```
 
-第一条命令启动 HiTrace，实验结束时用 Ctrl+C 停止。第二条命令可以独立运行，回放已有文本 trace。计时从 `StartAbility` 或桌面路径的 `StartUIAbilityBySCB` 到目标进程首帧所在的 `RenderFrame` 结束。匹配证据不足时记录 `unmatched_first_frame`。每行是独立 JSON；`time` 是输出时间，回放原始时序看 `service_start_s` 和 `render_end_s`。[计时实现](src/trace/parse.go)
+第一条命令启动 HiTrace，实验结束时用 Ctrl+C 停止。可选的 `PHONE2_STARTUP_TRACE_FILE` 指定一个尚不存在的文件，保留启动、生命周期和首帧相关的内核标记，省略无关渲染事件。第二条命令回放文本 trace。计时从 `StartAbility` 或桌面路径的 `StartUIAbilityBySCB` 到目标进程首帧所在的 `RenderFrame` 结束。匹配证据不足时记录 `unmatched_first_frame`。每行是独立 JSON。`time` 是输出时间，回放原始时序看 `service_start_s` 和 `render_end_s`。[计时实现](src/trace/parse.go)

@@ -198,9 +198,9 @@ watch 每轮采样后读取一次 `/proc/vmstat`。当最近 10 秒内至少有�
 
 ### 停止应用建议
 
-当 `memory.reclaim.direct_scan_pages > 0` 时，手机从近期可见且已安装的包中排除本次前台、`com.ohos.*`、名称含 `inputmethod` 的包及 `com.huawei.hmos.settings`、`com.huawei.hmos.systemui`。剩余包名作为顶层 `kill_candidates`，空列表省略。名单只限定建议范围，无法确认进程存活或后台任务状态。手机使用发起请求时的名单核对返回值，名单过期或目标不符时丢弃该建议。
+手机从近期可见且已安装的包中排除本次前台、`com.ohos.*`、名称含 `inputmethod` 的包及 `com.huawei.hmos.settings`、`com.huawei.hmos.systemui`。启用真实调度时再与 `PHONE2_KILL_APPS` 取交集。剩余包名作为顶层 `kill_candidates`，空列表省略。`memory.reclaim.direct_scan_pages` 作为资源证据，零值不清空名单。手机按发起请求时的名单核对返回值，执行停止前再确认后台状态。
 
-`last_decision.action` 和 `prediction_feedback.resource.action` 都可以为 `kill`。回包前已返回表示建议过晚，窗口内返回提示可能误停，未观察到返回也不能证明实际收益。在线观测不执行停止动作。
+`last_decision.action` 和 `prediction_feedback.resource.action` 都可以为 `kill`。回包前已返回表示建议过晚，窗口内返回提示可能误停，未观察到返回也不能证明实际收益。[启用真实调度](README.md#启用真实调度)后，结合 `execution_status` 和对应的 `action_result` 判断是否执行。
 
 ## 真机验证与当前范围
 
