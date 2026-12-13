@@ -34,4 +34,16 @@ func TestMatchAndLostEvents(t *testing.T) {
 	if err := Parse(strings.NewReader(start+frame), func(map[string]any) error { return errOutput }); !errors.Is(err, errOutput) {
 		t.Fatal(err)
 	}
+	// The old frame has no matching E. A later RenderFrame on the same
+	// thread must still yield its own end timestamp.
+	broken := "rs-20 [001] ... 0.010: tracing_mark_write: B|20|H:RenderFrame\n" +
+		"rs-20 [001] ... 0.012: tracing_mark_write: B|20|H:child\n"
+	var rows []map[string]any
+	err := Parse(strings.NewReader(broken+start+frame), func(row map[string]any) error {
+		rows = append(rows, row)
+		return nil
+	})
+	if err != nil || len(rows) != 1 || rows[0]["startup_ms"] != 125.0 {
+		t.Fatalf("stale frame: %v %v", rows, err)
+	}
 }

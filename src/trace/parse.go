@@ -168,6 +168,23 @@ func parse(r io.Reader, emit func(map[string]any) error, live bool, archive *os.
 			pid, _ := strconv.Atoi(p[1])
 			window.add(p[2], pid, ts)
 		}
+		// On the render thread each RenderFrame starts a new frame. An
+		// unbalanced child span must not swallow later frames on that TID.
+		if p[0] == "B" && len(p) > 2 && p[2] == "H:RenderFrame" {
+			if old := frames[tid]; old != nil && old.pid > 0 && archive != nil {
+				// Preserve the marker for diagnosis without inventing an end.
+				for _, line := range []string{old.begin, old.first, old.firstEnd} {
+					if err := write(line); err != nil {
+						return err
+					}
+				}
+			}
+			frames[tid] = &render{depth: 1}
+			if archive != nil {
+				frames[tid].begin = string(b)
+			}
+			continue
+		}
 		if fr := frames[tid]; fr != nil {
 			if p[0] == "B" {
 				fr.depth++
@@ -234,13 +251,6 @@ func parse(r io.Reader, emit func(map[string]any) error, live bool, archive *os.
 			continue
 		}
 		name := p[2]
-		if name == "H:RenderFrame" {
-			frames[tid] = &render{depth: 1}
-			if archive != nil {
-				frames[tid].begin = string(b)
-			}
-			continue
-		}
 		id := chain.FindStringSubmatch(name)
 		if id == nil {
 			continue
