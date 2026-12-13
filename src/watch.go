@@ -50,10 +50,11 @@ type liveObserver struct {
 
 // 事件在本轮采样结束后交给汇总模块，避免组装请求占用控件树的采样期限。
 type observationEvent struct {
-	kind  string
-	at    time.Time
-	focus Foreground
-	tree  *ControlNode
+	interaction interaction
+	kind        string
+	at          time.Time
+	focus       Foreground
+	tree        *ControlNode
 }
 
 func (o *liveObserver) record(kind string, focus Foreground, tree *ControlNode) {
@@ -65,6 +66,9 @@ func report(event, format string, args ...any) {
 }
 
 func (o *liveObserver) updateFocus(f Foreground) {
+	if f != o.focus {
+		o.page, o.pending, o.items = nil, nil, nil
+	}
 	if f.Bundle != o.focus.Bundle {
 		if o.focus.Bundle == "" {
 			report("foreground", "bundle=%s", f.Bundle)
@@ -73,14 +77,17 @@ func (o *liveObserver) updateFocus(f Foreground) {
 			report("app_changed", "from=%s to=%s", o.focus.Bundle, f.Bundle)
 			o.record("app_changed", f, nil)
 		}
-		o.page, o.pending, o.items = nil, nil, nil
 	}
 	o.focus = f
 }
 
 func (o *liveObserver) updatePage(tree *ControlNode) {
+	o.observePage(tree, false)
+}
+
+func (o *liveObserver) observePage(tree *ControlNode, afterGesture bool) {
 	summary := summarizePage(tree)
-	if summary.path == "" && len(summary.containers) == 0 {
+	if summary.path == "" && len(summary.containers) == 0 && tree.Attributes["type"] != "root" {
 		o.record("page_unavailable", o.focus, nil)
 		return // 采样证据不足，保留上一份有效基准。
 	}
@@ -90,8 +97,8 @@ func (o *liveObserver) updatePage(tree *ControlNode) {
 		report("baseline", "bundle=%s window=%s path=%s items=%d", o.focus.Bundle, o.focus.WindowID, summary.path, len(items))
 		o.record("baseline", o.focus, tree)
 	case pageChanged(o.page, tree):
-		// 切页动画中可能出现短暂的中间布局，再采到相同页面结构才确认。
-		if o.pending == nil || pageChanged(o.pending, tree) {
+		// 新版在手势与结构变化同时出现时立即确认，其余情况仍要求连续两帧。
+		if !afterGesture && (o.pending == nil || pageChanged(o.pending, tree)) {
 			o.pending = tree
 			return
 		}
@@ -129,6 +136,10 @@ func (o *liveObserver) sample(ctx context.Context) error {
 		return err
 	}
 	o.updateFocus(f)
+	return o.sampleLayout(ctx, f)
+}
+
+func (o *liveObserver) sampleLayout(ctx context.Context, f Foreground) error {
 	// 上一轮没拿到可用树。再次读到同一焦点后，允许用包名完成待发的切换摘要。
 	retrying := o.failedTreeFor == f
 	tree, err := readControlTree(ctx, f.WindowID)
@@ -172,10 +183,19 @@ func (e *switchEvidence) see(event observationEvent, priorBundle string) {
 	}
 }
 
-func watch(ctx context.Context) {
+func watch(ctx context.Context, mode *interactionMode) {
 	var observer liveObserver
 	var summary contextSummary
 	var reclaim reclaimSampler
+	local := mode != nil && mode.local
+	var wake <-chan struct{}
+	if mode != nil {
+		defer mode.reset()
+		wake = mode.wake
+		if local {
+			defer func() { mode.preview(summary.visit) }()
+		}
+	}
 	sender := newPredictionSender(os.Getenv("PHONE2_PREDICT_URL"))
 	type journalEntry struct {
 		p     predictionRequest
@@ -184,7 +204,7 @@ func watch(ctx context.Context) {
 	}
 	var updates chan journalEntry
 	split := true
-	if dir := os.Getenv("PHONE2_BEHAVIOR_DIR"); dir != "" {
+	if dir := os.Getenv("PHONE2_BEHAVIOR_DIR"); dir != "" && !local {
 		journal, err := openJournal(dir)
 		if err != nil {
 			report("behavior_error", "%v", err)
@@ -212,16 +232,20 @@ func watch(ctx context.Context) {
 	const sampleTimeout = 5 * time.Second
 	var previousEnd int64
 	var evidence switchEvidence
-	tick := time.NewTicker(sampleInterval)
-	defer tick.Stop()
 	for ctx.Err() == nil {
+		start := time.Now()
 		// Wall time includes device suspend. A long gap can hide app returns.
 		if previousEnd != 0 && time.Now().UnixMilli()-previousEnd > (sampleTimeout+sampleInterval).Milliseconds() {
 			split = true
 			evidence = switchEvidence{}
 		}
 		sampleCtx, cancel := context.WithTimeout(ctx, sampleTimeout)
-		err := observer.sample(sampleCtx)
+		var err error
+		if mode == nil {
+			err = observer.sample(sampleCtx)
+		} else {
+			err = mode.sample(sampleCtx, &observer)
+		}
 		cancel()
 		recentReclaim := reclaim.sample()
 		nowMS := time.Now().UnixMilli()
@@ -234,8 +258,11 @@ func watch(ctx context.Context) {
 			evidence = switchEvidence{}
 		}
 		for _, event := range observer.events {
+			if local && (event.kind == "app_changed" || event.kind == "page_changed") {
+				mode.preview(summary.visit)
+			}
 			evidence.see(event, summary.visit.Bundle)
-			if request := summary.accept(event); request != nil && ctx.Err() == nil {
+			if request := summary.accept(event); request != nil && !local && ctx.Err() == nil {
 				request.Memory.Reclaim = recentReclaim
 				sender.submit(ctx, *request)
 				if updates != nil && err == nil && request.Event.Type == "app_changed" && evidence.confirmed {
@@ -262,10 +289,15 @@ func watch(ctx context.Context) {
 		if err != nil && ctx.Err() == nil {
 			report("sample_error", "%v", err)
 		}
+		delay := sampleInterval
+		if mode != nil && time.Now().Before(mode.activeUntil) {
+			delay = 200 * time.Millisecond
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-wake:
+		case <-time.After(delay - time.Since(start)):
 		}
 	}
 }

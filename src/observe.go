@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
 	"maps"
 	"os"
 	"os/exec"
@@ -26,6 +27,15 @@ type Foreground struct {
 var bundleName = regexp.MustCompile(`^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$`)
 
 func currentForeground(ctx context.Context) (Foreground, error) {
+	return foregroundWithDisplay(ctx, nil)
+}
+
+type displayState struct {
+	size    image.Point
+	blocked bool
+}
+
+func foregroundWithDisplay(ctx context.Context, display *displayState) (Foreground, error) {
 	out, err := exec.CommandContext(ctx, "/bin/hidumper", "-s", "WindowManagerService", "-a", "-a").Output()
 	if err != nil {
 		return Foreground{}, fmt.Errorf("读取窗口表: %w", err)
@@ -33,6 +43,9 @@ func currentForeground(ctx context.Context) (Foreground, error) {
 
 	// Focus window 给出 WinId；在同一份窗口表里查它对应的 Pid。
 	lines := strings.Split(string(out), "\n")
+	if display != nil {
+		*display = displayFrom(lines)
+	}
 	var windowID string
 	for _, line := range lines {
 		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "Focus window:"); ok {
@@ -78,6 +91,8 @@ func (n *ControlNode) removeTextFields() {
 	delete(n.Attributes, "text")
 	delete(n.Attributes, "hint")
 	delete(n.Attributes, "originalText")
+	delete(n.Attributes, "accessibilityText")
+	delete(n.Attributes, "description")
 	for i := range n.Children {
 		n.Children[i].removeTextFields()
 	}
@@ -194,15 +209,25 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) == 2 && os.Args[1] == "watch" {
+	if len(os.Args) >= 2 && (os.Args[1] == "interactions" || os.Args[1] == "watch" && len(os.Args) == 2) {
+		local := os.Args[1] == "interactions"
+		apps := os.Args[2:]
+		if !local && os.Getenv("PHONE2_INTERACTION_APPS") != "" {
+			apps = strings.Split(os.Getenv("PHONE2_INTERACTION_APPS"), ",")
+		}
+		mode, err := newInteractionMode(apps, local)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		watch(ctx)
+		watch(ctx, mode)
 		return
 	}
 	if len(os.Args) > 1 {
 		if len(os.Args) != 4 || os.Args[1] != "compare" {
-			fmt.Fprintln(os.Stderr, "用法: observe | observe watch | observe compare <上一帧.json> <当前帧.json>")
+			fmt.Fprintln(os.Stderr, "用法: observe | observe watch | observe interactions <包名>... | observe compare <上一帧.json> <当前帧.json>")
 			os.Exit(2)
 		}
 		before, err := loadControlTree(os.Args[2])

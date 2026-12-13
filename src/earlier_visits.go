@@ -50,6 +50,8 @@ type indexedVisit struct {
 type visitIndex []indexedVisit
 
 func (h *visitIndex) add(v pageVisit, previous string, ended time.Time) {
+	// cloud2 对 earlier_visits 的活动字段采用白名单，交互仅用于近期轨迹。
+	v.Activity.Sequence = nil
 	if v.Page != nil {
 		p := *v.Page
 		p.VisibleControlIDs = nil

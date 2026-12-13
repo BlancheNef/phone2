@@ -61,6 +61,24 @@ window=161 pid=41396 bundle=com.huawei.hmos.settings
 
 复测时，重点看 `bundle` 是否随前台应用切换。窗口 ID 和 PID 由系统分配，数值可以不同。采样失败时，程序向标准错误输出原因，并以状态码 `1` 退出。
 
+## 本地观察真实交互
+
+打开计算器，再启动下面的命令。需要能读取触屏的 root 设备。传入的每个包名都代表一个明确启用的普通应用。请只选择测试应用，避免输入敏感内容。
+
+```powershell
+hdc shell 'timeout -k 2 90 /data/local/tmp/phone2/observe interactions com.huawei.hmos.calculator com.huawei.hmos.settings'
+```
+
+等到 `interaction_ready`，连点三个数字、运算符、两个数字和等号，打开历史记录，滑动后返回。观察每次 `interaction` 和离开页面时的 `interaction_sequence`。最后一段在正常退出或收到 SIGTERM 时汇总。此命令不发送 HTTP、不调用行为归纳，也不输出整份预测请求。坐标、具体数字、控件文字和完整树都不写入交互日志。
+
+普通 `watch` 默认保持原来的页面采样。需要把交互摘要放入近期轨迹时，在手机上为 `watch` 设置逗号分隔的 `PHONE2_INTERACTION_APPS`。例如，用下列方式在本地打印预测 JSON。保留原有的请求日志机制，日志中会包含已安装应用和近期页面结构。
+
+```powershell
+hdc shell 'PHONE2_PREDICT_URL= PHONE2_BEHAVIOR_DIR= PHONE2_INTERACTION_APPS=com.huawei.hmos.calculator,com.huawei.hmos.settings /data/local/tmp/phone2/observe watch'
+```
+
+仅在需要联网预测时配置 `PHONE2_PREDICT_URL`。应用列表限定触摸关联范围，`watch` 仍会观察其他应用的切换与页面。实现及局限见 [交互事件与页面关联](docs.md#交互事件与页面关联)。
+
 ## 实时观察滚动、换页和切换应用
 
 手机上只运行一个控件树采集器。后台已有本项目的 `observe watch` 时，直接查看它的日志：

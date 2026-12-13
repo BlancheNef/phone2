@@ -53,9 +53,10 @@ type visitLocation struct {
 }
 
 type visitActivity struct {
-	SampleErrors  *int `json:"sample_errors,omitempty"`
-	MovedFrames   int  `json:"list_moved_frames"`
-	ChangedFrames int  `json:"items_changed_frames"`
+	Sequence      []interaction `json:"interaction_sequence,omitempty"`
+	SampleErrors  *int          `json:"sample_errors,omitempty"`
+	MovedFrames   int           `json:"list_moved_frames"`
+	ChangedFrames int           `json:"items_changed_frames"`
 }
 
 type pageVisit struct {
@@ -114,6 +115,10 @@ type contextSummary struct {
 
 func (s *contextSummary) accept(e observationEvent) *predictionRequest {
 	switch e.kind {
+	case "interaction":
+		if e.focus.Bundle == s.visit.Bundle {
+			s.visit.Activity.appendInteraction(e.interaction)
+		}
 	case "same_page_list_moved":
 		s.visit.Activity.MovedFrames++
 	case "same_page_items_changed":
