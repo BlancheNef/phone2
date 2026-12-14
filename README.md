@@ -1,6 +1,21 @@
-# phone2 · 手机端界面观测
+# phone2 · 手机端观测、资源调度与启动计时
 
-`phone2` 是端云协同资源调度实验的 Go 手机端。默认命令读取一次前台应用并退出。`watch` 持续比较焦点和控件树，合并同页列表变化。配置 cloud2 地址后，切 App 或明显换页会异步调用 `POST /predict`。默认只打印建议，也可以[启用真实调度](#启用真实调度)。
+`phone2` 是运行在 ARM64 HarmonyOS 手机上的 Go 命令行程序。它根据焦点窗口、控件树和可选的触摸事件汇总页面停留，向 [cloud2](https://github.com/BlancheNef/cloud2) 请求资源建议。手机负责保存个人行为规则、复核建议和执行动作。启动计时可以单独运行。
+
+## 选择运行方式
+
+先按[编译并部署到手机](#编译并部署到手机)上传 `observe`。在手机 shell 中进入 `/data/local/tmp/phone2`，根据目的选择命令。
+
+| 目的 | 命令 | 配置和输出 |
+| --- | --- | --- |
+| 确认当前前台 | `./observe` | 打印窗口 ID、PID 和包名后退出 |
+| 检查触摸与控件关联 | `./observe interactions <包名>...` | 仅在指定应用中观察交互，不联网 |
+| 预览请求 | `./observe watch` | 不设置预测地址、行为目录和执行范围，切应用或明显换页时打印 v2 JSON |
+| 在线预测 | `./observe watch` | 设置 `PHONE2_PREDICT_URL`，用请求编号配对建议，默认不执行 |
+| [启用真实调度](#启用真实调度) | `./observe watch` | 另配执行范围、动作目录和手机回环端点，停止应用需单独授权 |
+| [独立计时](#手动资源动作与首帧计时) | `./observe trace` | 输出 JSONL，可另存原始启动标记，测默认系统时只运行此命令 |
+
+同一台手机只运行一个控件树采集器。`watch` 与 `interactions` 二选一，`trace` 可在另一个终端同时运行。程序不采集截图，过滤控件的 `text`、`hint`、`originalText`。预测日志仍可能包含安装列表、页面结构和个人行为，分享前请检查内容。
 
 ## 上一轮预测的反馈
 
@@ -22,7 +37,7 @@
 | [src/resource/](src/resource/) | 解析内存快照，计算内存回收和文件页重新读入的增量。 |
 | [src/behavior/](src/behavior/) | 在手机上保存应用切换记录，刷新和检索个人行为规则。 |
 | [src/predict/](src/predict/) | 构建 v2 请求、异步通信、预测反馈和离线回放。 |
-| [src/action/](src/action/) | 手动保留、预热或强制停止后台应用。 |
+| [src/action/](src/action/) | 手动命令和在线执行器共用的保留、预热和强制停止实现。 |
 | [src/trace/](src/trace/) | HiTrace 采集与启动时延解析。 |
 | [src/internal/record/](src/internal/record/) | 各模块共用的事件日志与私有文件写入。 |
 | [tests/](tests/) | 跨模块测试。命令行回放测试用 [合成 trace](tests/testdata/calculator.ftrace) 验证输出的应用包名、启动时延和记录时间，无需连接手机或 ECS。 |
@@ -40,7 +55,7 @@ go test -tags roleprobe ./src/...  # 含实验用页面选择器
 
 下面的步骤已在有 root 权限的 ARM64 HarmonyOS 手机上验证。电脑需要安装 Go（版本要求见 [go.mod](go.mod)）和 HDC。手机端需要能够运行 `hidumper` 并读取焦点进程的 `/proc/<pid>/cmdline`。`watch` 还需要 `uitest dumpLayout` 能导出焦点窗口的控件树。
 
-用 USB 连接一台手机，在仓库根目录打开 PowerShell。先运行 `hdc list targets`，确认能看到设备，然后交叉编译并上传：
+用 USB 连接一台手机，在仓库根目录打开 PowerShell。先运行 `hdc list targets` 确认设备。仓库中的 `observe` 可能早于当前源码，部署前请重新编译。下列命令会覆盖当前目录中的同名文件。
 
 ```powershell
 $env:GOOS = 'linux'
@@ -116,7 +131,9 @@ $last = hdc shell 'grep "^{" /data/local/tmp/phone2/watch.log | tail -1'
 if ($last) { ($last | ConvertFrom-Json) | Select-Object event, trajectory, current, memory, last_decision | ConvertTo-Json -Depth 8 }
 ```
 
-每次请求以 `schema_version: 2` 标记。`event` 指明本次切换，`trajectory` 保存最近已结束的停留，`current` 描述新页。资源 Agent 还会收到整机内存快照和可选的上次建议。更新时先部署支持 v2 的 cloud2，再启动新版手机端。[v2 请求示例](docs.md#v2-请求设计)
+每次请求以 `schema_version: 2` 标记。`event` 指明本次切换，`trajectory` 最多保存 12 段已结束的页面停留，`current` 描述新页。`recently_visible` 另记最近 12 个不同应用，包含当前前台。它用来生成候选，无法证明后台进程仍然存活。[v2 请求示例](docs.md#v2-请求设计)
+
+手机上传的 `memory` 含容量快照和可选的 `reclaim`。当前 cloud2 只把其中的回收窗口、直接扫描页数和文件页重新调入次数交给资源 Agent。窗口内的计数来自整机，无法单独衡量某个应用的驻留成本。
 
 ## 从一次操作到预测请求
 
@@ -125,7 +142,8 @@ if ($last) { ($last | ConvertFrom-Json) | Select-Object event, trajectory, curre
 1. [Observer.Sample](src/observe/observer.go) 产生 `observe.Event`。本轮导出控件树失败时，仍保留此前已经观测到的应用切换。
 2. [Summary.Accept](src/trajectory/summary.go) 将同页操作合并在当前停留中，遇到切换边界并拿到新页或缺页结果后生成 `trajectory.Snapshot`。
 3. [NewRequest](src/predict/request.go) 将快照放进 v2 请求。[Sender](src/predict/sender.go) 结合历史反馈异步补充设备信息、匹配规则并发送，采样循环可继续运行。
-4. 确认过的应用切换另交给 [行为日志](src/behavior/journal.go)。`interactions` 本地模式只展示操作摘要，跳过预测请求和行为写入。
+4. 收到有效回复后，手机记录预测。启用调度时，[执行器](src/predict/execute.go) 重新检查停留编号、目标和前台状态，再决定是否调用动作模块。
+5. 启用行为归纳后，确认过的应用切换另交给 [行为日志](src/behavior/journal.go)。`interactions` 本地模式只展示操作摘要，跳过预测请求和行为写入。
 
 采样流程、事件含义和两轮真机超时对照见 [观测模块说明](docs.md)。
 
@@ -133,7 +151,7 @@ if ($last) { ($last | ConvertFrom-Json) | Select-Object event, trajectory, curre
 
 窗口管理服务给出当前焦点的 `WinId`。程序在同一份窗口表中找到对应 PID，再从进程的 `cmdline` 读取名称。`bundle` 的判断依赖于焦点进程按包名命名。同一应用也可能拥有多个窗口。字段含义、读取过程和失败情况见 [observe 模块说明](docs.md)，对应代码见 [foreground.go](src/observe/foreground.go)。
 
-## 手动实验命令
+## 行为记录、调度与计时
 
 ### 在手机上积累重访经历
 
@@ -165,7 +183,14 @@ PHONE2_KILL_APPS=com.huawei.hmos.calculator \
 - `PHONE2_EXECUTE_APPS` 留空时只记录。填写逗号分隔的包名或 `'*'` 开启执行。此时预测端点必须为 `http://127.0.0.1[:端口]/predict`，动作目录必须是绝对路径。
 - 开启执行时，`PHONE2_KILL_APPS` 单独控制停止候选，默认为空。它须为执行范围的子集。两项均为 `'*'` 时，所有符合对应动作条件的应用都可参与。
 - [执行器](src/predict/execute.go) 复核停留编号、当前前台与目标资格。前台变化、目标已返回、同一目标正在执行等情况均会给出跳过原因。停止前还需确认目标在后台。
-- 用请求编号 `id` 关联 `predict_result` 和 `action_result`。后者的 `decision` 记录 `executed`、`skipped`、`failed` 或 `not_executed`。保留期结束另记 `lease_end`，关闭租期时若系统已改分值则保留系统设置。
+- 用本次进程内的请求编号 `id` 关联 `predict_result` 和 `action_result`。后者的 `decision` 记录 `executed`、`skipped`、`failed` 或 `not_executed`。保留期结束另记 `lease_end`，关闭租期时若系统已改分值则保留系统设置。
+
+| 日志值 | 如何理解 |
+| --- | --- |
+| `stale_visit` | 回包对应的页面停留已过期 |
+| `returned_too_late` | 目标已经返回，跳过动作 |
+| `already_active` | 同一目标正在执行，重复建议不会续租 |
+| `lease_closed` | 本次保留结束。进程能否留到下次打开，仍需核对 PID 和启动 trace |
 
 ### 手动资源动作与首帧计时
 
